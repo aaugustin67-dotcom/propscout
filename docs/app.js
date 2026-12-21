@@ -258,8 +258,11 @@ function analyze(pid, m, line, side=1, opts={}){
    NHL rest: own back-to-back -0.08, opponent back-to-back +0.06.  Grade: A >=.68, B >=.57, C >=.43, D >=.32, else F. */
 const PASSM = new Set(['pass_yds','pass_tds','completions','pass_att','ints','rec_yds','receptions','targets']);
 const RUSHM = new Set(['rush_yds','rush_att']);
-const LEAGUE_TT = {nfl:22.5, nhl:3.1};
+const LEAGUE_TT = {nfl:22.5, nba:112.5, nhl:3.1};
 const clamp01 = x => Math.max(0, Math.min(1, x));
+const teamN = () => (S.dvpTeams?.length || 32);
+const softRank = () => Math.max(2, Math.round(teamN()*0.6875));   // 32 -> 22, 30 -> 21
+const toughRank = () => Math.max(1, Math.round(teamN()*0.3125));  // 32 -> 10, 30 -> 9
 function gameEnv(team){
   const st=S.slateTeam[team]; if(!st) return null; const g=st.g; let total=null, pw=null, src='';
   const sp=splitOf(g);
@@ -276,14 +279,14 @@ function gameEnv(team){
 }
 function buildMatchupExtras(){
   // recent DvP: each defense's last K games
-  const season=S.stats.season, K = S.SPORT==='nhl'?10:4;
+  const season=S.stats.season, K = S.SPORT==='nfl'?4:10;
   const last={}; for(const g of [...S.games.games].filter(g=>g.season===season && g.hs!=null).sort((a,b)=>a.ko<b.ko?1:-1)){
     for(const t of [g.home,g.away]){ const a=(last[t] ??= new Set()); if(a.size<K) a.add(g.id); } }
   const agg={}, plays={}, allowed={};
   for(const [pid, rows] of Object.entries(S.logs)){
     const p=S.players[pid]; if(!p) continue; const pos=p.pos==='FB'?'RB':p.pos;
     for(const g of rows){ if(g.season!==season) continue;
-      const pl = S.SPORT==='nhl' ? (pos==='G'?0:(g.sog||0)) : ((g.attempts||0)+(g.carries||0));
+      const pl = S.SPORT==='nhl' ? (pos==='G'?0:(g.sog||0)) : S.SPORT==='nba' ? (g.fga||0) : ((g.attempts||0)+(g.carries||0));
       ((plays[g.team] ??= {})[g.game] = (plays[g.team][g.game]||0)+pl);
       ((allowed[g.opp] ??= {})[g.game] = (allowed[g.opp][g.game]||0)+pl);
       if(S.SPORT==='nfl' && pos==='QB'){ ((S._sacks ??= {})[g.opp] ??= {s:0,gm:new Set()}); S._sacks[g.opp].s+=g.sacks_suffered||0; S._sacks[g.opp].gm.add(g.game); }
@@ -307,9 +310,10 @@ function matchup(a){
   const p=S.players[a.pid]; if(!S.pace) buildMatchupExtras();
   const pos=dvpPos(a.m,p.pos), comps=[];
   const add=(label, part, w, txt)=>{ if(part==null||isNaN(part)) return; comps.push({label, part:clamp01(part), w, txt}); };
-  if(a.dvp) add('Defense vs '+pos+' (season)', (a.dvp.rank-1)/31, .35, `${a.opp} allows ${a.dvp.v} ${MK[a.m].label.toLowerCase()}/g, rank ${a.dvp.rank}/32`);
+  const N=teamN();
+  if(a.dvp) add('Defense vs '+pos+' (season)', (a.dvp.rank-1)/(N-1), .35, `${a.opp} allows ${a.dvp.v} ${MK[a.m].label.toLowerCase()}/g, rank ${a.dvp.rank}/${N}`);
   const dr = a.opp ? S.dvpR?.[pos]?.[a.opp]?.[a.m] : null;
-  if(dr) add('Defense vs '+pos+' (recent)', (dr.rank-1)/31, .20, `last ${S.SPORT==='nhl'?10:4}: ${dr.v}/g, rank ${dr.rank}/32`);
+  if(dr) add('Defense vs '+pos+' (recent)', (dr.rank-1)/(N-1), .20, `last ${S.SPORT==='nfl'?4:10}: ${dr.v}/g, rank ${dr.rank}/${N}`);
   const env=gameEnv(p.team), avgT=LEAGUE_TT[S.SPORT];
   if(env){ let part, txt;
     if(S.SPORT==='nhl' && (a.m==='blk'||a.m==='hits'||p.pos==='G')){ part=.5+(env.oppT-avgT)/(avgT*1.0); txt=`opponent implied ${env.oppT} goals (total ${env.total})`; }
@@ -320,7 +324,7 @@ function matchup(a){
   const st=S.slateTeam[p.team];
   if(st && S.pace[p.team] && S.pace[a.opp]){ let v, txt;
     if(p.pos==='G'){ v=(S.pace[a.opp].off + S.pace[p.team].def)/2; txt=`${a.opp} shots for + ${p.team} shots allowed ≈ ${r1(v)}/g`; }
-    else { v=(S.pace[p.team].off + S.pace[a.opp].def)/2; txt = S.SPORT==='nhl' ? `${p.team} shots + ${a.opp} shots allowed ≈ ${r1(v)}/g` : `${p.team} plays + ${a.opp} plays allowed ≈ ${r1(v)}/g`; }
+    else { v=(S.pace[p.team].off + S.pace[a.opp].def)/2; txt = S.SPORT==='nhl' ? `${p.team} shots + ${a.opp} shots allowed ≈ ${r1(v)}/g` : S.SPORT==='nba' ? `${p.team} FGA + ${a.opp} FGA allowed ≈ ${r1(v)}/g` : `${p.team} plays + ${a.opp} plays allowed ≈ ${r1(v)}/g`; }
     add('Pace / volume', .5+(v-S.paceMu)/(4*S.paceSd), .10, txt); }
   if(S.SPORT==='nfl' && p.pos==='QB' && S.sackPg?.[a.opp]!=null && PASSM.has(a.m)) add('Pass rush', .5-(S.sackPg[a.opp]-S.sackMu)/(4*S.sackSd), .15, `${a.opp} ${r1(S.sackPg[a.opp])} sacks/g`);
   const sp = S.matchSpecial ? S.matchSpecial(a,p) : null; if(sp) add(sp.label, sp.part, .15, sp.txt);
@@ -534,8 +538,8 @@ function hrChips(a, keys=['L3','L5','L10','SZN','H2H','VENUE']){
 function dvpPill(a,p){
   const mu=a.pid?matchup(a):null; const gp = mu&&mu.comps.length ? `<span class="pill ${'AB'.includes(mu.grade)?'g':mu.grade==='C'?'a':'r'}" title="Matchup grade (${mu.pts>=0?'+':''}${mu.pts} pts)">Matchup ${mu.grade}</span> ` : '';
   if(!a.dvp) return gp;
-  const r=a.dvp.rank, t=a.side>0?r:33-r, c=t>=22?'g':t<=10?'r':'a';
-  return gp+`<span class="pill ${c}" title="Rank 32 = allows the most">${a.opp} ${ordinal(r)}/32 vs ${dvpPos(a.m,p.pos)}</span>`;
+  const N=teamN(), r=a.dvp.rank, t=a.side>0?r:N+1-r, c=t>=softRank()?'g':t<=toughRank()?'r':'a';
+  return gp+`<span class="pill ${c}" title="Rank ${N} = allows the most">${a.opp} ${ordinal(r)}/${N} vs ${dvpPos(a.m,p.pos)}</span>`;
 }
 function injPill(inj){ if(!inj || /^active/i.test(inj.status||'')) return ''; const c=BAD_STATUS.test(inj.status)?'r':'a'; return `<span class="pill ${c}" title="${esc(inj.detail)}">${esc(inj.status)}</span>`; }
 function priceStr(row, side){
@@ -608,7 +612,7 @@ function viewHome(){
   else sortRows(filt);
   const per={}, perM={}, top=[]; for(const x of filt){ if((per[x.row.pid]||0)>=2) continue; if(f==='all'&&x.row.m==='anytime_td'&&(perM.atd||0)>=4) continue;
     per[x.row.pid]=(per[x.row.pid]||0)+1; if(x.row.m==='anytime_td') perM.atd=(perM.atd||0)+1; top.push(x); if(top.length>=HS.n) break; }
-  const slateTxt = S.slate.length ? `${S.slateLabel?S.slateLabel():'Week '+S.slate[0].week} · ${S.slate.length} games · next ${S.SPORT==='nhl'?'puck drop':'kickoff'} ${fmtTime(S.slate.find(g=>new Date(g.ko)>now)?.ko)}` : 'No upcoming games found';
+  const slateTxt = S.slate.length ? `${S.slateLabel?S.slateLabel():'Week '+S.slate[0].week} · ${S.slate.length} games · next ${S.SPORT==='nhl'?'puck drop':S.SPORT==='nba'?'tip-off':'kickoff'} ${fmtTime(S.slate.find(g=>new Date(g.ko)>now)?.ko)}` : 'No upcoming games found';
   return `<h1>Today's Top Picks</h1>
   <p class="sub">${slateTxt}. ${SORT.k==='score'?'Ranked by the PropScout score':'Sorted by '+SORTS[SORT.k].l.toLowerCase()+(SORT.dir<0?' (high → low)':' (low → high)')} — every input is shown so you can judge it yourself.</p>
   <details class="card small" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:700">How the score works</summary>
@@ -645,7 +649,7 @@ function viewBoard(params){
   BN=60;
   const teams=[...new Set(S.board.map(r=>r.p.team))].sort();
   const sel=(id,opts,v)=>`<select id="${id}">${opts.map(([k,l])=>`<option value="${k}" ${String(v)===String(k)?'selected':''}>${l}</option>`).join('')}</select>`;
-  return `<h1>Props Board</h1><p class="sub">${S.board.length} props on this week's slate${S.hasBook?'':' (model lines)'}.</p>
+  return `<h1>Props Board</h1><p class="sub">${S.board.length} props on the slate${S.hasBook?'':' (model lines)'}.</p>
   <button class="btn ftoggle" onclick="document.querySelector('.filters').classList.toggle('open')">⚙ Filters</button>
   <div class="filters">
     <input id="bq" type="search" placeholder="Filter player" value="${esc(BS.q)}" style="width:150px">
@@ -656,7 +660,7 @@ function viewBoard(params){
     ${sel('bside',[['best','Best side'],['over','Over'],['under','Under']],BS.side)}
     ${sel('bwin',[['L3','Hit% L3'],['L5','Hit% L5'],['L10','Hit% L10'],['SZN','Hit% season'],['H2H','Hit% H2H'],['VENUE','Hit% home/away']],BS.win)}
     ${sel('bmin',[[0,'Any hit%'],[.5,'≥50%'],[.6,'≥60%'],[.7,'≥70%'],[.8,'≥80%'],[1,'100%']],BS.min)}
-    ${sel('bdvp',[['all','Any matchup'],['soft','Soft D (rank 22-32)'],['mid','Neutral'],['tough','Tough D (1-10)']],BS.dvp)}
+    ${sel('bdvp',[['all','Any matchup'],['soft',`Soft D (rank ${softRank()}-${teamN()})`],['mid','Neutral'],['tough',`Tough D (1-${toughRank()})`]],BS.dvp)}
     ${sel('bapp',[['all','Any app'],...allApps().map(a=>[a,a===PRIMARY_APP?a+' ★':a])],BS.app)}
     <label class="row small"><input type="checkbox" id="binj" ${BS.hideInj?'checked':''}> Hide Out/Doubtful</label>
     <label class="row small"><input type="checkbox" id="bbook" ${BS.bookOnly?'checked':''} ${S.hasBook?'':'disabled'}> Book lines only</label>
@@ -676,7 +680,7 @@ function renderBoardList(){
     if(side<0 && !r.under) continue;
     const a = side>0?r.over.a:r.under.a;
     const h = a[BS.win]?.r ?? -1; if(h < +BS.min) continue;
-    if(BS.dvp!=='all'){ const k=a.dvp?.rank; if(!k) continue; const t = side>0?k:33-k; if(BS.dvp==='soft'&&t<22) continue; if(BS.dvp==='tough'&&t>10) continue; if(BS.dvp==='mid'&&(t<11||t>21)) continue; }
+    if(BS.dvp!=='all'){ const k=a.dvp?.rank; if(!k) continue; const N=teamN(), t = side>0?k:N+1-k; if(BS.dvp==='soft'&&t<softRank()) continue; if(BS.dvp==='tough'&&t>toughRank()) continue; if(BS.dvp==='mid'&&(t<=toughRank()||t>=softRank())) continue; }
     rows.push({r,side,a,sc:score(a).score,h});
   }
   for(const x of rows) x.row=x.r;
@@ -774,7 +778,7 @@ function gameResult(g){ const gm=S.gamesById[g.game]; if(!gm||gm.hs==null) retur
 function barDetail(g, p, m, line, side){
   const f=MK[m].f, v=f(g), gm=S.gamesById[g.game], d=g.date||gm?.date;
   const dt = d ? new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'}) : '';
-  const wk = S.SPORT==='nhl' ? (gm?.type==='POST'?'Playoffs':'') : `Week ${g.week}${gm?.type&&gm.type!=='REG'?' ('+gm.type+')':''} · ${g.season}`;
+  const wk = S.SPORT==='nhl' ? (gm?.type==='POST'?'Playoffs':'') : S.SPORT==='nba' ? `${g.season-1}-${String(g.season).slice(2)}` : `Week ${g.week}${gm?.type&&gm.type!=='REG'?' ('+gm.type+')':''} · ${g.season}`;
   const sn = S.snaps?.[g.pid||PS.pid]?.[g.game];
   const res = side>0?v>line:v<line, push=v===line;
   return `<b>${esc(dt)}</b><span class="mut">${[wk, `${g.home===1?'vs':'@'} ${g.opp} (${g.home===1?'home':'away'})`].filter(Boolean).join(' · ')}</span>`
@@ -792,7 +796,7 @@ function barChart(games, f, line){
     return `<g class="bar" data-bar="${i}" tabindex="0" role="button" aria-label="Game details ${g.home===1?'vs':'at'} ${g.opp}: ${v}"><rect class="hitbox" x="${pad+i*bw}" y="0" width="${bw}" height="${H+8}" fill="transparent"/><rect x="${x}" y="${yy}" width="${w}" height="${Math.max(H-pad-yy,1)}" rx="3" fill="${v===line?'#64748b':hit?'#22c55e':'#ef4444'}"></rect>
       <text x="${x+w/2}" y="${yy-4}" fill="#e6edf5" font-size="11" text-anchor="middle" font-weight="700">${v}</text>
       <text x="${x+w/2}" y="${H-pad+13}" fill="#8a9bb0" font-size="9.5" text-anchor="middle">${g.home===1?'':'@'}${g.opp}</text>
-      <text x="${x+w/2}" y="${H-pad+24}" fill="#5b6b7f" font-size="8.5" text-anchor="middle">W${g.week}${g.season!==S.stats.season?"'"+String(g.season).slice(2):''}</text></g>`;}).join('');
+            <text x="${x+w/2}" y="${H-pad+24}" fill="#5b6b7f" font-size="8.5" text-anchor="middle">${S.SPORT==='nba' ? (g.season!==S.stats.season?"'"+String(g.season).slice(2):'') : `W${g.week}${g.season!==S.stats.season?"'"+String(g.season).slice(2):''}`}</text></g>`; }).join('');
   BARS = games.map(g=>barDetail(g, S.players[PS.pid], PS.m, line, PS.side));
   return `<svg class="chart" viewBox="0 0 ${W} ${H+8}" role="img" aria-label="Recent games chart (hover or tap a bar for game details)">${bars}
     <line x1="${pad}" x2="${W-pad}" y1="${y(line)}" y2="${y(line)}" stroke="#f59e0b" stroke-dasharray="6 4" stroke-width="2"/>
@@ -807,8 +811,8 @@ function matchupPanel(a,p){
   const list = arr => arr.length? arr.slice(0,14).map(i=>`<div class="row small" style="padding:3px 0"><span class="pill ${BAD_STATUS.test(i.status)?'r':'a'}">${esc(i.status)}</span><b>${esc(i.name)}</b><span class="mut">${esc(i.pos||'')}</span></div>`).join('') : '<div class="mut small">None listed</div>';
   return `<h2>Matchup: ${a.opp} defense vs ${pos}</h2><div class="grid g2">
    <div class="card"><table><tr><th>Stat allowed / game</th><th>Value</th><th>Rank</th></tr>
-   ${ms.map(k=>{const x=d[k]; const c=x.rank>=22?'g':x.rank<=10?'r':'a'; return `<tr><td>${MK[k].label}</td><td>${x.v}</td><td><span class="pill ${c}">${ordinal(x.rank)}</span></td></tr>`;}).join('')}
-   </table><p class="small mut">Rank 1 = allows the least (toughest), 32 = allows the most (softest). ${S.stats.season} season, ${d.gp||0} games.</p></div>
+   ${ms.map(k=>{const x=d[k]; const c=x.rank>=softRank()?'g':x.rank<=toughRank()?'r':'a'; return `<tr><td>${MK[k].label}</td><td>${x.v}</td><td><span class="pill ${c}">${ordinal(x.rank)}</span></td></tr>`;}).join('')}
+   </table><p class="small mut">Rank 1 = allows the least (toughest), ${teamN()} = allows the most (softest). ${S.stats.season} season, ${d.gp||0} games.</p></div>
    <div class="card"><div class="small mut" style="margin-bottom:4px">${a.opp} injury report</div>${list(oi)}<div class="small mut" style="margin:10px 0 4px">${p.team} injury report</div>${list(ti)}</div></div>`;
 }
 const impP = o => o==null ? null : (o>0 ? 100/(o+100) : -o/(-o+100));
@@ -869,8 +873,8 @@ function splitsPanel(a,p){
    ${row('Home (2 seasons)',G.filter(g=>g.home===1&&g.season>=s-1))}${row('Away (2 seasons)',G.filter(g=>g.home===0&&g.season>=s-1))}
    ${row('As favorite',G.filter(g=>fav(g)===true))}${row('As underdog',G.filter(g=>fav(g)===false))}
    ${a.opp?row(`vs ${a.opp} (all)`,G.filter(g=>g.opp===a.opp)):''}
-   ${a.dvp?row(`vs top-10 tough D (${s})`,G.filter(g=>g.season===s && (dvpOf(g.opp,a.m,p.pos)?.rank||99)<=10)):''}
-   ${a.dvp?row(`vs bottom-11 soft D (${s})`,G.filter(g=>g.season===s && (dvpOf(g.opp,a.m,p.pos)?.rank||0)>=22)):''}
+   ${a.dvp?row(`vs top-${toughRank()} tough D (${s})`,G.filter(g=>g.season===s && (dvpOf(g.opp,a.m,p.pos)?.rank||99)<=toughRank())):''}
+   ${a.dvp?row(`vs bottom-${teamN()-softRank()+1} soft D (${s})`,G.filter(g=>g.season===s && (dvpOf(g.opp,a.m,p.pos)?.rank||0)>=softRank())):''}
    </table></div>`;
 }
 const GL = {season:'all'};
@@ -919,7 +923,7 @@ function bindPlayerExtra(){
 /* ----- defense ----- */
 const DS = {pos:'WR', sort:'rec_yds', dir:-1, mode:'def'};
 function viewDefense(){
-  return `<h1>${DS.mode==='def'?'Defense vs Position':'Team Offense by Position'}</h1><p class="sub">${DS.mode==='def'?`${S.stats.season} per-game production allowed to each position. Rank 1 = toughest, 32 = softest (allows the most).`:`${S.stats.season} per-game production by each team's players at a position. Rank 1 = most productive.`}</p>
+  return `<h1>${DS.mode==='def'?'Defense vs Position':'Team Offense by Position'}</h1><p class="sub">${DS.mode==='def'?`${S.stats.season} per-game production allowed to each position. Rank 1 = toughest, ${teamN()} = softest (allows the most).`:`${S.stats.season} per-game production by each team's players at a position. Rank 1 = most productive.`}</p>
   <div class="seg" id="dmode"><button data-d="def" class="${DS.mode==='def'?'on':''}">Defense allowed</button><button data-d="off" class="${DS.mode==='off'?'on':''}">Offense produced</button></div>
   <div class="tabs" id="dpos">${S.POS_LIST.map(p=>`<button data-p="${p}" class="${DS.pos===p?'on':''}">${p}</button>`).join('')}</div><div id="dtable"></div>`;
 }
@@ -929,9 +933,9 @@ function renderDefense(){
   const src = DS.mode==='def'?S.dvp:S.off;
   const rows=S.dvpTeams.map(t=>({t,d:src[pos][t]})).filter(x=>x.d);
   rows.sort((a,b)=>DS.dir*((a.d[DS.sort]?.v??0)-(b.d[DS.sort]?.v??0)));
-  const color=r=>{const x=DS.mode==='def'?(r-1)/31:(32-r)/31; const h=Math.round(0+x*130); return `hsl(${h} 70% 45% / .22)`;};
+  const N=teamN(), color=r=>{const x=DS.mode==='def'?(r-1)/(N-1):(N-r)/(N-1); const h=Math.round(0+x*130); return `hsl(${h} 70% 45% / .22)`;};
   $('#dtable').innerHTML=`<div class="tbl"><table class="heat"><tr><th>Team</th><th>GP</th>${ms.map(m=>`<th class="sort" data-s="${m}">${MK[m].label}${DS.sort===m?(DS.dir<0?' ▼':' ▲'):''}</th>`).join('')}</tr>
-   ${rows.map(x=>`<tr><td><b>${x.t}</b>${S.slateTeam[x.t]?` <span class="mut small">vs ${S.slateTeam[x.t].opp}</span>`:''}</td><td>${x.d.gp}</td>${ms.map(m=>{const c=x.d[m]; return `<td class="v" style="background:${color(c.rank)}" title="Rank ${c.rank}/32">${c.v} <span class="mut small">${c.rank}</span></td>`;}).join('')}</tr>`).join('')}</table></div>
+   ${rows.map(x=>`<tr><td><b>${x.t}</b>${S.slateTeam[x.t]?` <span class="mut small">vs ${S.slateTeam[x.t].opp}</span>`:''}</td><td>${x.d.gp}</td>${ms.map(m=>{const c=x.d[m]; return `<td class="v" style="background:${color(c.rank)}" title="Rank ${c.rank}/${N}">${c.v} <span class="mut small">${c.rank}</span></td>`;}).join('')}</tr>`).join('')}</table></div>
    <p class="small mut">Small number = rank. Green = favorable for overs, red = unfavorable.</p>`;
   $$('#dtable th.sort').forEach(th=>th.onclick=()=>{ if(DS.sort===th.dataset.s) DS.dir*=-1; else {DS.sort=th.dataset.s; DS.dir=-1;} renderDefense(); });
 }
@@ -1078,8 +1082,8 @@ let IQ={team:'all',q:'',skill:true};
 function viewInjuries(){
   const teams=Object.keys(S.injByTeam).sort();
   return `<h1>Injury report</h1><p class="sub">From ESPN, updated ${ago(S.inj.updated)}.</p>
-  <div class="filters"><select id="iteam"><option value="all">All teams</option><option value="slate" ${IQ.team==='slate'?'selected':''}>This week's slate</option>${teams.map(t=>`<option ${IQ.team===t?'selected':''}>${t}</option>`).join('')}</select>
-  <input id="iq" type="search" placeholder="Player" value="${esc(IQ.q)}"><label class="row small"><input type="checkbox" id="iskill" ${IQ.skill?'checked':''}> QB/RB/WR/TE only</label></div><div id="ilist"></div>`;
+  <div class="filters"><select id="iteam"><option value="all">All teams</option><option value="slate" ${IQ.team==='slate'?'selected':''}>On the slate</option>${teams.map(t=>`<option ${IQ.team===t?'selected':''}>${t}</option>`).join('')}</select>
+  <input id="iq" type="search" placeholder="Player" value="${esc(IQ.q)}">${S.SKILL?`<label class="row small"><input type="checkbox" id="iskill" ${IQ.skill?'checked':''}> QB/RB/WR/TE only</label>`:''}</div><div id="ilist"></div>`;
 }
 function renderInj(){
   const q=norm(IQ.q); const teams=Object.keys(S.injByTeam).sort().filter(t=>IQ.team==='all'||(IQ.team==='slate'?S.slateTeam[t]:t===IQ.team));
@@ -1087,7 +1091,7 @@ function renderInj(){
     return `<div class="card"><div class="row"><b>${t}</b>${S.slateTeam[t]?`<span class="mut small">${S.slateTeam[t].home?'vs':'@'} ${S.slateTeam[t].opp}</span>`:''}</div>${items.map(i=>{const pid=Object.keys(S.players).find(k=>S.players[k].team===t&&norm(S.players[k].name)===norm(i.name));
       return `<div style="padding:6px 0;border-bottom:1px solid var(--line)"><div class="row small"><span class="pill ${BAD_STATUS.test(i.status)?'r':'a'}">${esc(i.status)}</span>${pid?`<a href="#/player/${pid}"><b>${esc(i.name)}</b></a>`:`<b>${esc(i.name)}</b>`}<span class="mut">${esc(i.pos||'')}</span></div><div class="small mut">${esc(i.detail)}</div></div>`;}).join('')}</div>`;}).join('')}</div>`;
 }
-function bindInj(){ $('#iteam').onchange=e=>{IQ.team=e.target.value;renderInj();}; $('#iq').oninput=e=>{IQ.q=e.target.value;renderInj();}; $('#iskill').onchange=e=>{IQ.skill=e.target.checked;renderInj();}; renderInj(); }
+function bindInj(){ $('#iteam').onchange=e=>{IQ.team=e.target.value;renderInj();}; $('#iq').oninput=e=>{IQ.q=e.target.value;renderInj();}; const sk=$('#iskill'); if(sk) sk.onchange=e=>{IQ.skill=e.target.checked;renderInj();}; renderInj(); }
 
 /* ----- category hit rates ----- */
 function viewCategories(){
@@ -1118,7 +1122,7 @@ function viewData(){
    <p><b>Refresh schedule</b> — GitHub Actions at about 7 AM, 1 PM and 6 PM ET daily.</p></div>`;
 }
 function viewMore(){
-  return `<h1>More</h1><div class="card morelist" style="padding:0"><a href="#/top-picks">🏆 Top 10 by category</a><a href="#/tracker">📒 Suggestion tracker</a><a href="#/trending">📈 Trending</a><a href="#/favorites">★ Watchlist</a><a href="#/injuries">🩹 Injury report</a><a href="#/track">🎯 Track record</a><a href="#/categories">📊 Category hit rates</a><a href="#/data">⚙️ Data status</a><a href="${S.SPORT==='nfl'?'nhl/':'../'}">🔁 Switch to ${S.SPORT==='nfl'?'NHL':'NFL'}</a></div>`;
+  return `<h1>More</h1><div class="card morelist" style="padding:0"><a href="#/top-picks">🏆 Top 10 by category</a><a href="#/tracker">📒 Suggestion tracker</a><a href="#/trending">📈 Trending</a><a href="#/favorites">★ Watchlist</a><a href="#/injuries">🩹 Injury report</a><a href="#/track">🎯 Track record</a><a href="#/categories">📊 Category hit rates</a><a href="#/data">⚙️ Data status</a>${(()=>{const up=(window.PS_DATA||'data/').startsWith('../')?'../':''; return ['nfl','nba','nhl'].filter(x=>x!==S.SPORT).map(x=>`<a href="${up}${x==='nfl'?'':x+'/'}">🔁 Switch to ${x.toUpperCase()}</a>`).join('');})()}</div>`;
 }
 
 /* ----- track record: the picks the site recorded, graded after the game ----- */
