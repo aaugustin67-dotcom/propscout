@@ -132,6 +132,167 @@ def live_line(lines, player_name, pid, market_key, ko):
     return cands[len(cands) // 2]
 
 
+# ---------------- market data: prop odds + game total money share ----------------
+BOOK_ORDER = ["DraftKings", "FanDuel", "BetMGM", "BetRivers", "BetOnline.ag", "Bovada", "Dabble"]
+AN_URL = "https://api.actionnetwork.com/web/v2/scoreboard/publicbetting"
+AN_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+# Action Network team codes -> the codes used in our games/props files.
+AN_ALIAS = {
+    "NBA": {"NYK": "NY", "NOP": "NO", "SAS": "SA", "GSW": "GS", "WAS": "WSH", "BRK": "BKN",
+            "CHO": "CHA", "PHO": "PHX", "UTAH": "UTA"},
+    "NHL": {"WAS": "WSH", "TB": "TBL", "NJ": "NJD", "LA": "LAK", "SJ": "SJS"},
+    "NFL": {"WSH": "WAS", "LAR": "LA", "JAC": "JAX", "LVR": "LV"},
+}
+
+
+def am_num(v):
+    """American odds value as int, or None."""
+    if v is None or v == "":
+        return None
+    try:
+        return int(round(float(str(v).replace("+", ""))))
+    except (TypeError, ValueError):
+        return None
+
+
+def prop_odds(props_lines, player_name, pid, market_key, line, ko):
+    """Best Over/Under American odds at this exact line from the free book feed
+    (props.json), plus every book's quote at the same line. None when no live line."""
+    if line is None or not props_lines:
+        return None
+    nn = F.norm(player_name)
+    ko_dt = parse_ko(ko)
+    books = {}
+    for l in props_lines:
+        if str(l.get("market") or "").lower() != market_key.lower():
+            continue
+        if pid and l.get("pid") and str(l.get("pid")) != str(pid):
+            continue
+        if F.norm(l.get("player") or l.get("name")) != nn:
+            continue
+        com = parse_ko(l.get("commence"))
+        if com and ko_dt and abs((com - ko_dt).total_seconds()) > 12 * 3600:
+            continue
+        try:
+            ll = float(l.get("line"))
+        except (TypeError, ValueError):
+            continue
+        if abs(ll - float(line)) > 1e-9:
+            continue
+        o, u = am_num(l.get("over")), am_num(l.get("under"))
+        if o is None and u is None:
+            continue
+        book = l.get("book") or "Book"
+        cur = books.setdefault(book, {"book": book, "over": None, "under": None})
+        if o is not None:
+            cur["over"] = o if cur["over"] is None else max(cur["over"], o)
+        if u is not None:
+            cur["under"] = u if cur["under"] is None else max(cur["under"], u)
+    if not books:
+        return None
+
+    def best(key):
+        cands = [(b[key], b["book"]) for b in books.values() if b.get(key) is not None]
+        if not cands:
+            return None
+        odds, book = max(cands, key=lambda x: x[0])
+        return {"odds": odds, "book": book}
+
+    rows = sorted(books.values(), key=lambda b: (BOOK_ORDER.index(b["book"]) if b["book"] in BOOK_ORDER else 99, b["book"]))
+    return {"line": float(line), "over": best("over"), "under": best("under"), "books": rows}
+
+
+def plus_day(ymd, days=1):
+    try:
+        return (datetime.strptime(ymd, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+    except Exception:
+        return ymd
+
+
+def an_abbr(sport, ab):
+    ab = (ab or "").upper()
+    return AN_ALIAS.get(sport, {}).get(ab, ab)
+
+
+def parse_an_games(payload, sport):
+    """Action Network public betting payload -> [{away, home, line, over, under, ...}].
+    Only the game's total market (Over/Under) is kept."""
+    out = []
+    for g in (payload or {}).get("games") or []:
+        if (g.get("status") or "") != "scheduled":
+            continue
+        teams = g.get("teams") or []
+        if len(teams) != 2:
+            continue
+        by_id = {t.get("id"): t for t in teams}
+        at = by_id.get(g.get("away_team_id")) or teams[0]
+        ht = by_id.get(g.get("home_team_id")) or teams[1]
+        mk = ((g.get("markets") or {}).get("15") or {}).get("event") or {}
+        tot = mk.get("total") or []
+
+        def side(s):
+            if not s:
+                return None
+            bi = s.get("bet_info") or {}
+            money = (bi.get("money") or {}).get("percent")
+            bets = (bi.get("tickets") or {}).get("percent")
+            if not money and not bets:  # Action Network posts 0/0 before splits are reported
+                money = bets = None
+            return {"odds": am_num(s.get("odds")), "line": s.get("value"),
+                    "moneyPct": money, "betsPct": bets}
+
+        over = side(next((s for s in tot if str(s.get("side") or "").lower() == "over"), None))
+        under = side(next((s for s in tot if str(s.get("side") or "").lower() == "under"), None))
+        if not over and not under:
+            continue
+        out.append({
+            "sport": sport, "away": an_abbr(sport, at.get("abbr")), "home": an_abbr(sport, ht.get("abbr")),
+            "line": (over or under or {}).get("line"), "over": over, "under": under,
+            "gameId": g.get("id"), "start": g.get("start_time"), "numBets": g.get("num_bets"),
+        })
+    return out
+
+
+def action_totals(slate_date):
+    """Game total Over/Under odds, % money and % bets from Action Network's free public
+    betting feed (book 15 consensus), for upcoming NFL / NBA / NHL games. Game totals
+    only: sportsbooks do not publish player-prop money/bet splits for free."""
+    out = {}
+    for sport, key in (("NFL", "nfl"), ("NBA", "nba"), ("NHL", "nhl")):
+        games, seen = [], set()
+        dates = [slate_date] if sport == "NFL" else [slate_date, plus_day(slate_date, 1)]
+        for ds in dates:
+            url = f"{AN_URL}/{key}?bookIds=15&periods=event"
+            if sport != "NFL":
+                url += "&date=" + ds.replace("-", "")
+            try:
+                raw, _ = F.fetch_text(url, timeout=25, tries=2,
+                                      headers={"User-Agent": AN_UA, "Accept": "application/json"})
+                payload = json.loads(raw)
+            except Exception as e:  # noqa: BLE001 - market data must never stop the slate
+                print(f"[slates] Action Network {sport} {ds}: {e}", file=sys.stderr)
+                continue
+            for g in parse_an_games(payload, sport):
+                if g["gameId"] in seen:
+                    continue
+                seen.add(g["gameId"])
+                games.append(g)
+        out[sport] = games
+    return out
+
+
+def match_game_total(pick, totals):
+    sport = pick.get("sport")
+    pair = {an_abbr(sport, pick.get("team")), an_abbr(sport, pick.get("opponent"))}
+    for g in totals.get(sport, []):
+        if {g.get("away"), g.get("home")} == pair:
+            return {"line": g.get("line"), "over": g.get("over"), "under": g.get("under"),
+                    "numBets": g.get("numBets"), "gameId": g.get("gameId"),
+                    "source": "Action Network public betting (consensus, book 15)"}
+    return None
+
+
 def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label, values, side,
               defense, injuries, props_lines, extra_trend, slate_date, live_mk=None, stat_label=None):
     vals = [float(v) for v in values[-10:]]
@@ -144,6 +305,7 @@ def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label,
     live = live_line(props_lines, player.get("name") or "", pid, live_mk or market_key, ko)
     line = float(live) if live is not None else est
     line_source = "live" if live is not None else "est"
+    odds = prop_odds(props_lines, player.get("name") or "", pid, live_mk or market_key, live, ko) if live is not None else None
     match = M.matchup_over(defense, opp)
     proj, _wa = M.projection(vals, match)
     if proj is None:
@@ -177,6 +339,7 @@ def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label,
         "gameTime": ko, "market": market_label, "marketKey": market_key, "marketLabel": market_label,
         "direction": "OVER" if side > 0 else "UNDER",
         "line": line, "lineSource": line_source, "marketLine": live,
+        "odds": odds, "gameTotal": None,
         "projection": round(proj, 2), "edgePct": sc["edgePct"], "score": sc["score"],
         "components": sc["components"], "normalizedWeights": sc["normalizedWeights"],
         "hitL5": l5, "hitL10": hit10,
@@ -390,7 +553,7 @@ def suggestion_row(p):
     keys = ["id", "date", "sport", "categoryId", "rank", "player", "team", "opponent", "market",
             "marketKey", "marketLabel", "direction", "line", "lineSource", "projection", "edgePct",
             "score", "status", "actualValue", "gradedAt", "userPlayed", "eventId", "playerId",
-            "gameTime", "home", "img", "trend", "note", "injury"]
+            "gameTime", "home", "img", "trend", "note", "injury", "odds", "gameTotal"]
     return {k: p.get(k) for k in keys}
 
 
@@ -413,6 +576,9 @@ def build(now=None, write=True):
     picks = [p for p in picks if not C.is_excluded(p["sport"], p["marketKey"], p["direction"])]
     order = {c["id"]: i for i, c in enumerate(C.CATEGORIES)}
     picks.sort(key=lambda p: (order.get(p["categoryId"], 99), p["rank"]))
+    totals = action_totals(slate_date) if picks else {}
+    for p in picks:
+        p["gameTotal"] = match_game_total(p, totals)
     by_cat = {}
     for p in picks:
         by_cat.setdefault(p["categoryId"], []).append(p["id"])
@@ -422,6 +588,12 @@ def build(now=None, write=True):
         "categories": C.CATEGORIES, "exclusions": C.EXCLUSIONS,
         "picks": picks, "byCategory": by_cat,
         "counts": {k: len(v) for k, v in by_cat.items()},
+        "oddsSource": ("Prop odds: best Over/Under American price at the pick's line from free book "
+                       "quotes in props.json (DraftKings, FanDuel, BetMGM, BetRivers, BetOnline.ag, "
+                       "Bovada, Dabble). Est. lines have no book odds."),
+        "gameTotalSource": ("Game total Over/Under odds, % money and % bets: Action Network public "
+                            "betting feed, book 15 consensus. Player-prop money share is not published free."),
+        "marketUpdated": M.iso_utc(now) if any(p.get("gameTotal") or p.get("odds") for p in picks) else None,
         "note": ("Score = 0.40*projectionGapPct + 0.30*recentHitRate + 0.20*matchupScore "
                  "+ 0.10*lineValueVsMarket (weights re-normalized when a metric is missing). "
                  "Est. Line = player's L10 median rounded to the nearest .5. "

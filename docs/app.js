@@ -1288,8 +1288,54 @@ function tpScoreHelp(){
     <li><b>Matchup</b>: opponent's per-game allowance of this stat vs the league average (above 0.5 = softer than average for Overs; reversed for Unders).</li>
     <li><b>Line value vs market</b>: 0.5 when picking at the live book line; missing (re-weighted) for Est. Lines.</li>
     <li><b>Est. Line</b> = the player's L10 median rounded to the nearest 0.5 when no live book line is loaded. Edit the line on any card to re-score; reset with the ↺ button.</li>
+    <li><b>Edge %</b> = (projection − line) ÷ line × 100 on the pick side (flipped for Unders). It is not a win probability and not a betting return.</li>
+    <li><b>Odds</b> = best Over and Under American price at the pick's line from the free book feed (DraftKings, FanDuel, BetMGM, BetRivers, BetOnline.ag, Bovada, Dabble). An Est. line has no book odds.</li>
+    <li><b>Game O/U money %</b> = share of dollars (money %) and share of tickets (bets %) on the game's Over/Under total from Action Network's free public betting feed (consensus). Sportsbooks do not publish player-prop money share for free.</li>
    </ul>
    <p class="small mut" style="margin-bottom:0">Leak exclusions, always filtered out: ${(SHARED.cats?.exclusions||[]).map(e=>esc(e.label||e.id)).join(' · ')||'NBA combo overs, NBA assists'}.</p></details>`;
+}
+const BOOK_SHORT = {DraftKings:'DK', FanDuel:'FD', BetMGM:'MGM', BetRivers:'Riv', 'BetOnline.ag':'BOL', Bovada:'Bov', Dabble:'Dab'};
+function amOdds(v){ if(v==null||v===''||isNaN(+v)) return '–'; const n=Math.round(+v); return n>0?'+'+n:String(n); }
+function bookShort(b){ return BOOK_SHORT[b] || String(b||'Book').slice(0,5); }
+function tpSideOn(r, k){ return (k==='over'&&r.direction==='OVER') || (k==='under'&&r.direction==='UNDER'); }
+function tpOddsHtml(r){
+  const o = r.odds;
+  if(!o || (!o.over && !o.under)){
+    return `<div class="tp-mkrow"><span class="tp-mlab">Odds</span><span class="mut">${r.lineSource==='live' ? `No book price at line ${r.line}` : 'No live book line (Est. line)'}</span></div>`;
+  }
+  const q = k => {
+    const s = o[k]; if(!s) return '';
+    const lab = k==='over' ? 'Over' : 'Under';
+    return `<span class="tp-quote ${tpSideOn(r,k)?'on':''}" title="${esc(s.book)} · ${lab} ${amOdds(s.odds)} at line ${o.line}"><span class="mut">${lab}</span> ${amOdds(s.odds)} <small>${esc(bookShort(s.book))}</small></span>`;
+  };
+  const note = Math.abs(r.line - (+o.line)) > 1e-9 ? `<span class="small mut">book line ${o.line}</span>` : '';
+  return `<div class="tp-mkrow"><span class="tp-mlab">Odds</span><span class="tp-quotes">${q('over')}${q('under')}</span>${note}</div>`;
+}
+function tpTotalHtml(r, compact){
+  const g = r.gameTotal;
+  const posted = g && ['over','under'].some(k => g[k] && (g[k].moneyPct!=null || g[k].betsPct!=null));
+  if(!posted){
+    return `<div class="tp-mkrow"><span class="tp-mlab">Game O/U money %</span><span class="mut">Not posted yet${g && g.line!=null?' (total '+g.line+')':''}</span></div>`;
+  }
+  const q = (k, lab) => {
+    const s = g[k]; if(!s) return '';
+    const bits = [];
+    if(s.moneyPct!=null) bits.push(`${s.moneyPct}% money`);
+    if(!compact && s.betsPct!=null) bits.push(`${s.betsPct}% bets`);
+    if(s.odds!=null) bits.push(`(odds ${amOdds(s.odds)})`);
+    return `<span class="tp-quote ${tpSideOn(r,k)?'on':''}" title="${lab} ${g.line??''}: share of game-total dollars (money %)${compact?'':' and tickets (bets %)'} on ${lab} from Action Network consensus"><b>${lab}</b> ${bits.join(' · ')}</span>`;
+  };
+  const line = g.line!=null ? `<span class="small mut">total ${g.line}</span>` : '';
+  return `<div class="tp-mkrow"><span class="tp-mlab">Game O/U money %</span><span class="tp-quotes">${q('over','Over')}${q('under','Under')}</span>${line}</div>`;
+}
+function tpMarketBox(r){
+  const o = r.odds, books = o?.books || [];
+  const more = books.length>1 && o
+    ? `<details class="tp-books"><summary class="small mut">All book odds at line ${o.line} (${books.length} books)</summary><div class="small tp-booklist">${books.map(b=>`<span class="tp-bookq"><b>${esc(b.book)}</b> O ${amOdds(b.over)} / U ${amOdds(b.under)}</span>`).join('')}</div></details>`
+    : '';
+  const edited = o && Math.abs(r.line - (+o.line)) > 1e-9 ? `Odds are for the book line ${o.line}. ` : '';
+  return `<div class="tp-mktbox">${tpOddsHtml(r)}${tpTotalHtml(r,false)}${more}
+    <div class="small mut tp-mktnote">${edited}Player-prop money share is not published free. <b>Money %</b> = share of dollars and <b>bets %</b> = share of tickets on the <b>game's</b> Over/Under total (Action Network consensus).</div></div>`;
 }
 function tpCard(r, rank){
   const cat = CAT_BY_ID(r.categoryId) || {};
@@ -1320,6 +1366,7 @@ function tpCard(r, rank){
     </div>
     <div class="small" style="margin-top:8px"><b>${esc(cat.label||r.marketLabel||r.market)}</b> <span class="mut">· ${esc(r.trend||'')}</span></div>
     <div class="small mut" style="margin-top:4px">${esc(r.note||'')}</div>
+    ${tpMarketBox(r)}
     <div class="row" style="margin-top:10px">
       <span class="small mut">${r.played ? '✓ In your tracker as Played' : 'Track this pick or mark it Played'}</span>
       <span class="sp"></span>
@@ -1338,6 +1385,7 @@ function viewTopPicks(){
   const updated = SHARED.picks?.updated ? `Updated ${ago(SHARED.picks.updated)}` : '';
   const head = `<h1>Top 10 by Category</h1>
    <p class="sub">${SHARED.picks?.date ? `Slate ${esc(SHARED.picks.date)} · ` : ''}${picks.length} ranked picks from today's games${updated ? ' · '+esc(updated) : ''}. 8 personal categories across NFL, NBA and NHL; Top 10 per category.</p>
+   <div class="tp-legend small mut"><span><b>Edge %</b> = projection vs line (pick side).</span><span><b>Score</b> = 0–100 model score.</span><span><b>Odds</b> = best Over/Under price at the line.</span><span><b>Game O/U money %</b> = share of money on the game's total Over/Under. Player-prop money % is not published free.</span></div>
    ${tpScoreHelp()}
    ${tpPills(picks)}`;
   if(TP.cat==='all'){
@@ -1349,15 +1397,19 @@ function viewTopPicks(){
           <span class="pill">${esc(c.sport)} · ${esc(c.positionLabel||(c.positions||[]).join('/'))}</span>
           <span class="pill ${c.direction==='UNDER'?'r':c.direction==='OVER'?'g':'b'}">${esc(DIR_LABEL(c))}</span>
           <span class="sp"></span><button class="btn" data-tp-cat="${esc(c.id)}">${rows.length ? `Open top ${rows.length} →` : 'Open'}</button></div>
-        ${top3.length ? top3.map((r,i)=>`<div class="tp-ovrow"><b class="mut" style="width:22px">#${i+1}</b>
-            <span class="sp"><b>${esc(r.player)}</b> <span class="mut small">${esc(r.team)} ${r.home?'vs':'@'} ${esc(r.opponent)} · ${fmtTime(r.gameTime)}</span></span>
-            <span class="side ${r.direction==='UNDER'?'u':'o'}">${esc(r.direction)}</span><b>${r.line}</b>
-            <span class="pill ${r.edgePct>=0?'g':'r'}">${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</span><b style="color:var(--green)">${r.score.toFixed(1)}</b></div>`).join('')
+        ${top3.length ? top3.map((r,i)=>`<div class="tp-ovrow"><b class="tp-ovrank">#${i+1}</b>
+            <div class="tp-ovmain">
+              <div class="tp-ovname"><b>${esc(r.player)}</b> <span class="mut small">${esc(r.team)} ${r.home?'vs':'@'} ${esc(r.opponent)} · ${fmtTime(r.gameTime)}</span></div>
+              <div class="tp-ovtags"><span class="side ${r.direction==='UNDER'?'u':'o'}">${esc(r.direction)}</span><b>${r.line}</b>
+                <span class="pill ${r.edgePct>=0?'g':'r'}"><span class="lbl">Edge</span> ${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</span>
+                <span class="tp-ovscore"><span class="lbl">Score</span> <b>${r.score.toFixed(1)}</b></span></div>
+              <div class="tp-ovmini">${tpOddsHtml(r)}${tpTotalHtml(r,true)}</div>
+            </div></div>`).join('')
           : '<div class="small mut" style="padding:8px 0 2px">No picks for this category on today\'s slate.</div>'}
       </div>`;
     }).join('');
     return `${head}<div class="grid g2">${blocks}</div>
-      <p class="small mut" style="margin-top:14px">Every category shows its Top 10 on its own pill above. Est. Lines are L10 medians — open a category to edit a line, re-score it, and Track or mark it Played.</p>`;
+      <p class="small mut" style="margin-top:14px">Every category shows its Top 10 on its own pill above. Est. Lines are L10 medians — open a category to edit a line, re-score it, and Track or mark it Played. Odds are the best Over/Under price at that line from the free book feed; <b>money %</b> is the share of money on the game's Over/Under total (Action Network consensus), not a player-prop split.</p>`;
   }
   const cat = CAT_BY_ID(TP.cat);
   const rows = picks.filter(p=>p.categoryId===TP.cat).map(tpRow).sort((a,b)=>b.score-a.score || b.edgePct-a.edgePct);
