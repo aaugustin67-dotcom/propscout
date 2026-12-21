@@ -4,7 +4,7 @@
    the app.js it cached days ago and never saw a deploy. Network-first means an
    online visit always gets the current shell, and the cache is only a fallback for
    offline / bad connections. Bump CACHE to force every client to refresh its shell. */
-const CACHE = 'propscout-v2';
+const CACHE = 'propscout-v3';
 const SHELL = ['./', './index.html', './app.js', './styles.css', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {

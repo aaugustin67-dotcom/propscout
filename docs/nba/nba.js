@@ -62,12 +62,12 @@ function banner(){
   const el=$('#banner'), st=S.status||{}; let h='';
   const age = st.updated ? (Date.now()-new Date(st.updated))/3600000 : 99;
   if(age>14) h+=`<div class="banner err">NBA data is ${Math.round(age)}h old — the scheduled refresh may be failing. See the Data page.</div>`;
-  if(!sessionStorage.ps_nba_nob) h+=`<div class="banner">No free NBA player-prop feed is used, so every NBA line is a <b>model line</b> (the .5 line that splits his last 10 games ~50/50) and no book odds are shown. Recent form, matchup and minutes drive the ranking. <button class="btn" style="margin-left:6px" onclick="this.parentNode.remove();sessionStorage.ps_nba_nob=1">Dismiss</button></div>`;
+  if(!sessionStorage.ps_nba_nob) h+=`<div class="banner">This site has no Dabble NBA feed and no free NBA player-prop feed, so every NBA line is a <b>model line</b> (the .5 line that splits his last 10 games ~50/50) and no book odds are shown. NFL is the only sport with Dabble props here. Recent form, matchup and minutes drive the ranking. <button class="btn" style="margin-left:6px" onclick="this.parentNode.remove();sessionStorage.ps_nba_nob=1">Dismiss</button></div>`;
   el.innerHTML=h;
 }
 
 function booksPanel(pid, m){
-  return `<h2>Sportsbook odds</h2><div class="card small mut">No free NBA player-prop feed is used, so this prop has no book odds. The line is a <b>model line</b>: the .5 line closest to a 50/50 split of his last 10 games (${modelLine(pid, m)}).</div>`;
+  return `<h2>Sportsbook odds</h2><div class="card small mut">This site has no Dabble NBA feed and no free NBA player-prop feed, so this prop has no book odds. The line is a <b>model line</b>: the .5 line closest to a 50/50 split of his last 10 games (${modelLine(pid, m)}).</div>`;
 }
 
 function teammatePanel(pid){
@@ -114,7 +114,7 @@ function viewData(){
   <h2>Last run log</h2><div class="tbl"><table><tr><th>Source</th><th>Status</th><th>Message</th></tr>${(st.log||[]).map(l=>`<tr><td>${esc(l.source)}</td><td><span class="pill ${l.status==='ok'?'g':l.status==='error'?'r':'a'}">${esc(l.status)}</span></td><td style="text-align:left;white-space:normal">${esc(l.message)}</td></tr>`).join('')}</table></div>
   <h2>Sources</h2><div class="card small">
    <p><b>Stats, schedule, injuries</b> — ESPN public NBA API (scoreboard, summary?event=, teams, schedule, injuries): points, 2-pointers made (FGM − 3PM), rebounds, assists, PRA/PR/PA for ${(st.season||2027)-1}-${String(st.season||2027).slice(2)}, plus every team's schedule and injury report.</p>
-   <p><b>Prop lines</b> — no free NBA player-prop feed is used, so every NBA line is a <b>model line</b> (the .5 line closest to a 50/50 split of his last 10 games). No book odds are shown for NBA.</p>
+   <p><b>Prop lines</b> — no Dabble NBA feed and no free NBA player-prop feed is loaded, so every NBA line is a <b>model line</b> (the .5 line closest to a 50/50 split of his last 10 games). No book odds are shown for NBA. Dabble props are loaded for NFL only.</p>
    <p><b>Top 10 &amp; tracker</b> — <code>scripts/fetch_slates.py</code> ranks the NBA categories (2-Pointers Made, Points, Combo Unders; combo overs and assists are excluded) from recent form and ESPN box scores, and <code>scripts/grade_suggestions.py</code> grades them from final box scores. Game-total over/under money share comes from Action Network's public betting feed.</p>
    <p><b>Refresh schedule</b> — 7 AM, 1 PM and 6 PM ET daily, plus the 6 AM ET grading run.</p></div>`;
 }
@@ -142,4 +142,4 @@ S.matchRest = (a,p) => {
 const _viewHome = viewHome;
 viewHome = () => _viewHome().replace(/(<details class="card small" style="margin-bottom:14px">)[\s\S]*?(<\/details>)/,
   `$1<summary style="cursor:pointer;font-weight:700">How the score works</summary>
-   <p class="mut">Score (0–100) = 18% last-10 hit rate + 14% last-5 + 11% season + 6% head-to-head vs this opponent (season rate if fewer than 2 meetings) + 11% cushion (last-10 average vs the line) + 30% matchup (graded A–F: defense vs position season 35% and recent 20%, pace / volume 10%, plus rest for back-to-backs) + 10% category base rate. Every input is listed in each pick's reasons. No injury adjustment is applied because the free ESPN injury report has no role or usage weighting. Players listed Out and games already started are excluded. Every line is a <b>model line</b> (the .5 line closest to a 50/50 split of his last 10 games): no free NBA player-prop feed is used, so no book odds are shown. Max two props per player.</p>$2`);
+   <p class="mut">Score (0–100) = 18% last-10 hit rate + 14% last-5 + 11% season + 6% head-to-head vs this opponent (season rate if fewer than 2 meetings) + 11% cushion (last-10 average vs the line) + 30% matchup (graded A–F: defense vs position season 35% and recent 20%, pace / volume 10%, plus rest for back-to-backs) + 10% category base rate. Every input is listed in each pick's reasons. No injury adjustment is applied because the free ESPN injury report has no role or usage weighting. Players listed Out and games already started are excluded. Every line is a <b>model line</b> (the .5 line closest to a 50/50 split of his last 10 games): this site has no Dabble NBA feed and no free NBA player-prop feed, so no book odds are shown. Max two props per player.</p>$2`);

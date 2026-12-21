@@ -195,15 +195,21 @@ function buildLines(){
   }
   for(const [k, arr] of Object.entries(by)){
     const main = arr.filter(l=>l.over!=null || l.under!=null);
-    // consensus: the line posted by the most books (ties -> median)
-    const cnt = {}; main.forEach(l=>cnt[l.line]=(cnt[l.line]||0)+1);
-    const max = Math.max(...Object.values(cnt));
-    const cands = Object.keys(cnt).filter(x=>cnt[x]===max).map(Number);
-    const line = median(cands);
+    // Dabble is the app the board is tuned for: when Dabble posts this prop, use Dabble's line.
+    const dab = main.find(l=>String(l.book||'').toLowerCase()==='dabble') || null;
+    let line;
+    if(dab){ line = dab.line; }
+    else {
+      // consensus: the line posted by the most books (ties -> median)
+      const cnt = {}; main.forEach(l=>cnt[l.line]=(cnt[l.line]||0)+1);
+      const max = Math.max(...Object.values(cnt));
+      const cands = Object.keys(cnt).filter(x=>cnt[x]===max).map(Number);
+      line = median(cands);
+    }
     const at = main.filter(l=>l.line===line);
     const bestO = at.filter(l=>l.over!=null).sort((a,b)=>toDec(b.over)-toDec(a.over))[0];
     const bestU = at.filter(l=>l.under!=null).sort((a,b)=>toDec(b.under)-toDec(a.under))[0];
-    S.lines[k] = {line, books:main.sort((a,b)=>a.book.localeCompare(b.book)), bestO, bestU, commence:arr[0].commence};
+    S.lines[k] = {line, books:main.sort((a,b)=>a.book.localeCompare(b.book)), bestO, bestU, commence:arr[0].commence, dabble:dab};
   }
 }
 
@@ -608,7 +614,14 @@ function viewHome(){
   const fs=SORTS[SORT.k].side, ln=SORTS[SORT.k].lean;
   const f=HS.f, filt=pool.filter(x=>!fs||x.side===fs).filter(x=>!ln||x.row.m==='anytime_td'||leanSide(x.a,ln)===x.side).filter(x=> f==='all' || (f==='over'&&x.side>0&&x.row.m!=='anytime_td') || (f==='under'&&x.side<0) || x.row.m===f);
   // diversify: max 2 props per player, max 4 anytime TDs in the mixed view, book lines first when available
-  if(SORT.k==='score'){ filt.sort((x,y)=>y.sc-x.sc); if(S.hasBook) filt.sort((x,y)=>(y.row.src==='book')-(x.row.src==='book') || y.sc-x.sc); for(const x of filt) x._sv=x.sc; }
+  if(SORT.k==='score'){
+    filt.sort((x,y)=>y.sc-x.sc);
+    if(S.hasBook){
+      const onDab = x => !!(S.lines[x.row.pid+'|'+x.row.m]||{}).dabble;   // props Dabble posts come first
+      filt.sort((x,y)=>(onDab(y)?1:0)-(onDab(x)?1:0) || (y.row.src==='book')-(x.row.src==='book') || y.sc-x.sc);
+    }
+    for(const x of filt) x._sv=x.sc;
+  }
   else sortRows(filt);
   const per={}, perM={}, top=[]; for(const x of filt){ if((per[x.row.pid]||0)>=2) continue; if(f==='all'&&x.row.m==='anytime_td'&&(perM.atd||0)>=4) continue;
     per[x.row.pid]=(per[x.row.pid]||0)+1; if(x.row.m==='anytime_td') perM.atd=(perM.atd||0)+1; top.push(x); if(top.length>=HS.n) break; }
@@ -1293,7 +1306,7 @@ function tpScoreHelp(){
     <li><b>Line value vs market</b>: 0.5 when picking at the live book line; missing (re-weighted) for Est. Lines.</li>
     <li><b>Est. Line</b> = the player's L10 median rounded to the nearest 0.5 when no live book line is loaded. Edit the line on any card to re-score; reset with the ↺ button.</li>
     <li><b>Edge %</b> = (projection − line) ÷ line × 100 on the pick side (flipped for Unders). It is not a win probability and not a betting return.</li>
-    <li><b>Odds</b> = best Over and Under American price at the pick's line from the free book feed (DraftKings, FanDuel, BetMGM, BetRivers, BetOnline.ag, Bovada, Dabble). An Est. line has no book odds.</li>
+    <li><b>Odds</b> = best Over and Under American price at the pick's line from the free book feed (DraftKings, FanDuel, BetMGM, BetRivers, BetOnline.ag, Bovada, Dabble). An Est. line has no book odds. <b>★ Dabble</b> = the pick is posted on Dabble, and the line and price are Dabble's. NFL picks only list props Dabble posts; NBA and NHL have no free Dabble feed and use model lines.</li>
     <li><b>Game O/U money %</b> = share of dollars (money %) and share of tickets (bets %) on the game's Over/Under total from Action Network's free public betting feed (consensus). Sportsbooks do not publish player-prop money share for free.</li>
    </ul>
    <p class="small mut" style="margin-bottom:0">Leak exclusions, always filtered out: ${(SHARED.cats?.exclusions||[]).map(e=>esc(e.label||e.id)).join(' · ')||'NBA combo overs, NBA assists'}.</p></details>`;
@@ -1313,7 +1326,7 @@ function tpOddsHtml(r){
     return `<span class="tp-quote ${tpSideOn(r,k)?'on':''}" title="${esc(s.book)} · ${lab} ${amOdds(s.odds)} at line ${o.line}"><span class="mut">${lab}</span> ${amOdds(s.odds)} <small>${esc(bookShort(s.book))}</small></span>`;
   };
   const note = Math.abs(r.line - (+o.line)) > 1e-9 ? `<span class="small mut">book line ${o.line}</span>` : '';
-  return `<div class="tp-mkrow"><span class="tp-mlab">Odds</span><span class="tp-quotes">${q('over')}${q('under')}</span>${note}</div>`;
+  return `<div class="tp-mkrow"><span class="tp-mlab">Odds${r.dabble?' · ★ Dabble':''}</span><span class="tp-quotes">${q('over')}${q('under')}</span>${note}</div>`;
 }
 function tpTotalHtml(r, compact){
   const g = r.gameTotal;
@@ -1334,11 +1347,13 @@ function tpTotalHtml(r, compact){
 }
 function tpMarketBox(r){
   const o = r.odds, books = o?.books || [];
+  const d = r.dabble;
+  const dabRow = d ? `<div class="tp-mkrow"><span class="tp-mlab">Dabble</span><span class="tp-quotes"><span class="tp-quote on" title="Dabble posts this prop at line ${d.line}">★ ${r.direction==='OVER'?'Over':'Under'} ${amOdds(d.side)} at line ${d.line}</span></span></div>` : '';
   const more = books.length>1 && o
     ? `<details class="tp-books"><summary class="small mut">All book odds at line ${o.line} (${books.length} books)</summary><div class="small tp-booklist">${books.map(b=>`<span class="tp-bookq"><b>${esc(b.book)}</b> O ${amOdds(b.over)} / U ${amOdds(b.under)}</span>`).join('')}</div></details>`
     : '';
   const edited = o && Math.abs(r.line - (+o.line)) > 1e-9 ? `Odds are for the book line ${o.line}. ` : '';
-  return `<div class="tp-mktbox">${tpOddsHtml(r)}${tpTotalHtml(r,false)}${more}
+  return `<div class="tp-mktbox">${dabRow}${tpOddsHtml(r)}${tpTotalHtml(r,false)}${more}
     <div class="small mut tp-mktnote">${edited}Player-prop money share is not published free. <b>Money %</b> = share of dollars and <b>bets %</b> = share of tickets on the <b>game's</b> Over/Under total (Action Network consensus).</div></div>`;
 }
 function tpCard(r, rank){
@@ -1359,6 +1374,7 @@ function tpCard(r, rank){
       <input class="tpline" type="number" step="0.5" min="0" value="${r.line}" data-tp-line="${esc(r.id)}" aria-label="Line for ${esc(r.player)}">
       <span class="mut">${esc(r.market)}</span>
       <span class="pill ${r.lineSource==='live' ? 'g' : 'a'}" title="${r.lineSource==='live'?'Live sportsbook line':'Estimated: L10 median rounded to the nearest .5'}">${r.lineSource==='live' ? 'Live Line' : 'Est. Line'}</span>
+      ${r.dabble ? `<span class="pill g" title="Dabble posts this prop at line ${r.dabble.line}">★ Dabble</span>` : ''}
       ${r.edited ? `<button class="btn sm" data-tp-reset="${esc(r.id)}" title="Reset to ${r.serverLine}">↺ ${r.serverLine}</button>` : ''}
     </div>
     <div class="row small" style="flex-wrap:wrap;gap:6px;margin-top:9px">
@@ -1389,7 +1405,7 @@ function viewTopPicks(){
   const updated = SHARED.picks?.updated ? `Updated ${ago(SHARED.picks.updated)}` : '';
   const head = `<h1>Top 10 by Category</h1>
    <p class="sub">${SHARED.picks?.date ? `Slate ${esc(SHARED.picks.date)} · ` : ''}${picks.length} ranked picks from today's games${updated ? ' · '+esc(updated) : ''}. 8 personal categories across NFL, NBA and NHL; Top 10 per category.</p>
-   <div class="tp-legend small mut"><span><b>Edge %</b> = projection vs line (pick side).</span><span><b>Score</b> = 0–100 model score.</span><span><b>Odds</b> = best Over/Under price at the line.</span><span><b>Game O/U money %</b> = share of money on the game's total Over/Under. Player-prop money % is not published free.</span></div>
+   <div class="tp-legend small mut"><span><b>Edge %</b> = projection vs line (pick side).</span><span><b>Score</b> = 0–100 model score.</span><span><b>Odds</b> = best Over/Under price at the line.</span><span><b>★ Dabble</b> = posted on Dabble at this line and price.</span><span><b>Game O/U money %</b> = share of money on the game's total Over/Under. Player-prop money % is not published free.</span></div>
    ${tpScoreHelp()}
    ${tpPills(picks)}`;
   if(TP.cat==='all'){
@@ -1404,7 +1420,7 @@ function viewTopPicks(){
         ${top3.length ? top3.map((r,i)=>`<div class="tp-ovrow"><b class="tp-ovrank">#${i+1}</b>
             <div class="tp-ovmain">
               <div class="tp-ovname"><b>${esc(r.player)}</b> <span class="mut small">${esc(r.team)} ${r.home?'vs':'@'} ${esc(r.opponent)} · ${fmtTime(r.gameTime)}</span></div>
-              <div class="tp-ovtags"><span class="side ${r.direction==='UNDER'?'u':'o'}">${esc(r.direction)}</span><b>${r.line}</b>
+              <div class="tp-ovtags"><span class="side ${r.direction==='UNDER'?'u':'o'}">${esc(r.direction)}</span><b>${r.line}</b>${r.dabble?' <span class="pill g" title="Dabble posts this prop at this line">★ Dabble</span>':''}
                 <span class="pill ${r.edgePct>=0?'g':'r'}"><span class="lbl">Edge</span> ${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</span>
                 <span class="tp-ovscore"><span class="lbl">Score</span> <b>${r.score.toFixed(1)}</b></span></div>
               <div class="tp-ovmini">${tpOddsHtml(r)}${tpTotalHtml(r,true)}</div>
@@ -1413,7 +1429,7 @@ function viewTopPicks(){
       </div>`;
     }).join('');
     return `${head}<div class="grid g2">${blocks}</div>
-      <p class="small mut" style="margin-top:14px">Every category shows its Top 10 on its own pill above. Est. Lines are L10 medians — open a category to edit a line, re-score it, and Track or mark it Played. Odds are the best Over/Under price at that line from the free book feed; <b>money %</b> is the share of money on the game's Over/Under total (Action Network consensus), not a player-prop split.</p>`;
+      <p class="small mut" style="margin-top:14px">Every category shows its Top 10 on its own pill above. Est. Lines are L10 medians — open a category to edit a line, re-score it, and Track or mark it Played. Odds are the best Over/Under price at that line from the free book feed; <b>money %</b> is the share of money on the game's Over/Under total (Action Network consensus), not a player-prop split. NFL categories list only props Dabble posts, at Dabble's line and price. NBA and NHL have no free Dabble feed and use model lines.</p>`;
   }
   const cat = CAT_BY_ID(TP.cat);
   const rows = picks.filter(p=>p.categoryId===TP.cat).map(tpRow).sort((a,b)=>b.score-a.score || b.edgePct-a.edgePct);

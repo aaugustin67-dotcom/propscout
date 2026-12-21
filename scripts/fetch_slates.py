@@ -203,6 +203,25 @@ def prop_odds(props_lines, player_name, pid, market_key, line, ko):
     return {"line": float(line), "over": best("over"), "under": best("under"), "books": rows}
 
 
+def dabble_quotes(props_lines):
+    """Dabble quotes from props.json, keyed by (normalized player name, market).
+    Empty when Dabble has no posted props for the slate, so callers can fall back."""
+    out = {}
+    for l in props_lines or []:
+        if str(l.get("book") or "").lower() != "dabble":
+            continue
+        o, u = am_num(l.get("over")), am_num(l.get("under"))
+        if o is None and u is None:
+            continue
+        try:
+            ln = float(l.get("line"))
+        except (TypeError, ValueError):
+            continue
+        key = (F.norm(l.get("player") or l.get("name") or ""), str(l.get("market") or "").lower())
+        out.setdefault(key, {"line": ln, "over": o, "under": u})
+    return out
+
+
 def plus_day(ymd, days=1):
     try:
         return (datetime.strptime(ymd, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
@@ -294,7 +313,8 @@ def match_game_total(pick, totals):
 
 
 def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label, values, side,
-              defense, injuries, props_lines, extra_trend, slate_date, live_mk=None, stat_label=None):
+              defense, injuries, props_lines, extra_trend, slate_date, live_mk=None, stat_label=None,
+              dabble_quote=None):
     vals = [float(v) for v in values[-10:]]
     if len(vals) < 5:
         return None
@@ -302,10 +322,18 @@ def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label,
     if est is None:
         return None
     ko = game.get("ko")
-    live = live_line(props_lines, player.get("name") or "", pid, live_mk or market_key, ko)
+    if dabble_quote is not None:
+        # Dabble is the target app: use the exact line Dabble posts for this prop.
+        live = float(dabble_quote["line"])
+    else:
+        live = live_line(props_lines, player.get("name") or "", pid, live_mk or market_key, ko)
     line = float(live) if live is not None else est
     line_source = "live" if live is not None else "est"
     odds = prop_odds(props_lines, player.get("name") or "", pid, live_mk or market_key, live, ko) if live is not None else None
+    dab = None
+    if dabble_quote is not None:
+        dab = {"line": live, "over": dabble_quote.get("over"), "under": dabble_quote.get("under"),
+               "side": dabble_quote.get("over") if side > 0 else dabble_quote.get("under")}
     match = M.matchup_over(defense, opp)
     proj, _wa = M.projection(vals, match)
     if proj is None:
@@ -339,7 +367,7 @@ def make_pick(cat, player, pid, team, opp, home, game, market_key, market_label,
         "gameTime": ko, "market": market_label, "marketKey": market_key, "marketLabel": market_label,
         "direction": "OVER" if side > 0 else "UNDER",
         "line": line, "lineSource": line_source, "marketLine": live,
-        "odds": odds, "gameTotal": None,
+        "odds": odds, "dabble": dab, "gameTotal": None,
         "projection": round(proj, 2), "edgePct": sc["edgePct"], "score": sc["score"],
         "components": sc["components"], "normalizedWeights": sc["normalizedWeights"],
         "hitL5": l5, "hitL10": hit10,
@@ -389,6 +417,7 @@ def nfl_slate(now, slate_date):
     games_json = load(os.path.join(DATA, "games.json"), {"upcoming": [], "games": []})
     injuries = load(os.path.join(DATA, "injuries.json"), {"items": []}).get("items", [])
     props_lines = load(os.path.join(DATA, "props.json"), {"lines": []}).get("lines", [])
+    dabble = dabble_quotes(props_lines)
     players = stats.get("players") or {}
     logs = RF.decode_logs(stats)
     season = stats.get("season")
@@ -417,6 +446,9 @@ def nfl_slate(now, slate_date):
                 continue
             g, opp, home = team_game[p["team"]]
             l5 = rows[-5:]
+            dab = dabble.get((F.norm(p.get("name") or ""), cat["marketKey"])) if dabble else None
+            if dabble and not dab:
+                continue  # NFL Top 10 lists only props Dabble actually posts
             if cat["marketKey"] == "pass_yds":
                 att = sum((r.get("attempts") or 0) for r in l5) / len(l5)
                 if att < 15:
@@ -430,8 +462,7 @@ def nfl_slate(now, slate_date):
                 defkey = "rec_wr" if p.get("pos") == "WR" else "rec_rbte"
             vals = [float(r.get(cat["stat"], 0) or 0) for r in rows]
             for side in sides_for(cat):
-                pk = make_pick(cat, p, pid, p["team"], opp, home, g, cat["marketKey"], cat["market"],
-                               vals, side, defs[defkey], injuries, props_lines, extra, slate_date)
+                pk = make_pick(cat, p, pid, p["team"], opp, home, g, cat["marketKey"], cat["market"], vals, side, defs[defkey], injuries, props_lines, extra, slate_date, dabble_quote=dab)
                 if pk:
                     cands.append(pk)
         out += top_n(cands)
@@ -553,7 +584,7 @@ def suggestion_row(p):
     keys = ["id", "date", "sport", "categoryId", "rank", "player", "team", "opponent", "market",
             "marketKey", "marketLabel", "direction", "line", "lineSource", "projection", "edgePct",
             "score", "status", "actualValue", "gradedAt", "userPlayed", "eventId", "playerId",
-            "gameTime", "home", "img", "trend", "note", "injury", "odds", "gameTotal"]
+            "gameTime", "home", "img", "trend", "note", "injury", "odds", "dabble", "gameTotal"]
     return {k: p.get(k) for k in keys}
 
 
@@ -591,6 +622,8 @@ def build(now=None, write=True):
         "oddsSource": ("Prop odds: best Over/Under American price at the pick's line from free book "
                        "quotes in props.json (DraftKings, FanDuel, BetMGM, BetRivers, BetOnline.ag, "
                        "Bovada, Dabble). Est. lines have no book odds."),
+        "dabbleSource": ("NFL Top 10 picks are limited to props Dabble posts and use Dabble's line and "
+                          "price. NBA and NHL have no free Dabble feed: their lines are model lines."),
         "gameTotalSource": ("Game total Over/Under odds, % money and % bets: Action Network public "
                             "betting feed, book 15 consensus. Player-prop money share is not published free."),
         "marketUpdated": M.iso_utc(now) if any(p.get("gameTotal") or p.get("odds") for p in picks) else None,
@@ -602,13 +635,22 @@ def build(now=None, write=True):
     log_path = os.path.join(DATA, "suggestions_log.json")
     slog = load(log_path, {"updated": None, "count": 0, "suggestions": []})
     rows = slog.get("suggestions") or []
-    have = {r.get("id") for r in rows}
+    idx = {r.get("id"): i for i, r in enumerate(rows)}
     added = 0
     for p in picks:
-        if p["id"] in have:
+        row = suggestion_row(p)
+        i = idx.get(p["id"])
+        if i is not None:
+            # Pending rows follow the current pick (for example, Dabble's line once loaded).
+            old = rows[i]
+            if (old.get("status") or "PENDING").upper() == "PENDING":
+                keep = {k: old.get(k) for k in ("actualValue", "gradedAt", "userPlayed")}
+                old.update(row)
+                old.update(keep)
+                old["status"] = "PENDING"
             continue
-        rows.append(suggestion_row(p))
-        have.add(p["id"])
+        rows.append(row)
+        idx[p["id"]] = len(rows) - 1
         added += 1
     rows.sort(key=lambda r: (r.get("date") or "", r.get("sport") or "", r.get("categoryId") or "",
                              r.get("rank") or 99, r.get("player") or ""))
