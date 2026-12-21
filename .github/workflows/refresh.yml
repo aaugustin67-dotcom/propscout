@@ -52,6 +52,16 @@ jobs:
           NHL_MONTHLY_CAP: ${{ vars.NHL_MONTHLY_CAP || '60' }}
           ODDS_NFL_MARKETS: ${{ vars.ODDS_NFL_MARKETS || '' }}
         run: python scripts/build_nhl.py
+      - name: Build NBA data (free ESPN endpoints)
+        run: python scripts/build_nba.py
+      - name: Build L5/L10 trends (NBA + NHL)
+        run: python scripts/build_trends.py
+      - name: Grade pending suggestions
+        run: python scripts/grade_suggestions.py
+      - name: Build today's Top 10 by category
+        env:
+          SLATE_HOURS: ${{ vars.SLATE_HOURS || '30' }}
+        run: python scripts/fetch_slates.py
       - name: Commit data
         run: |
           git config user.name "propscout-bot"

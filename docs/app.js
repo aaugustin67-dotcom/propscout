@@ -1118,7 +1118,7 @@ function viewData(){
    <p><b>Refresh schedule</b> — GitHub Actions at about 7 AM, 1 PM and 6 PM ET daily.</p></div>`;
 }
 function viewMore(){
-  return `<h1>More</h1><div class="card morelist" style="padding:0"><a href="#/trending">📈 Trending</a><a href="#/favorites">★ Watchlist</a><a href="#/injuries">🩹 Injury report</a><a href="#/track">🎯 Track record</a><a href="#/categories">📊 Category hit rates</a><a href="#/data">⚙️ Data status</a><a href="${S.SPORT==='nfl'?'nhl/':'../'}">🔁 Switch to ${S.SPORT==='nfl'?'NHL':'NFL'}</a></div>`;
+  return `<h1>More</h1><div class="card morelist" style="padding:0"><a href="#/top-picks">🏆 Top 10 by category</a><a href="#/tracker">📒 Suggestion tracker</a><a href="#/trending">📈 Trending</a><a href="#/favorites">★ Watchlist</a><a href="#/injuries">🩹 Injury report</a><a href="#/track">🎯 Track record</a><a href="#/categories">📊 Category hit rates</a><a href="#/data">⚙️ Data status</a><a href="${S.SPORT==='nfl'?'nhl/':'../'}">🔁 Switch to ${S.SPORT==='nfl'?'NHL':'NFL'}</a></div>`;
 }
 
 /* ----- track record: the picks the site recorded, graded after the game ----- */
@@ -1153,6 +1153,414 @@ function bindSearch(){
   document.addEventListener('click',e=>{ if(!e.target.closest('.search-wrap')) box.hidden=true; });
 }
 
+/* ---------- shared cross-sport data: Top 10 by category + suggestion tracker ---------- */
+const ROOT_DATA = (window.PS_DATA||'data/').startsWith('../') ? '../data/' : 'data/';
+const LSX = {
+  get(k, d){ try{ return JSON.parse(localStorage.getItem('ps_shared_'+k)) ?? d; }catch{ return d; } },
+  set(k, v){ try{ localStorage.setItem('ps_shared_'+k, JSON.stringify(v)); }catch{} }
+};
+const SHARED = {cats:null, picks:null, log:null};
+async function rootJSON(f, fallback){
+  try{ const r = await fetch(ROOT_DATA + f + (window.PS_VER ? '?v='+window.PS_VER : '')); if(!r.ok) throw new Error(r.status); return await r.json(); }
+  catch(e){ console.warn('shared load fail', f, e); return fallback; }
+}
+async function loadShared(){
+  const [cats, picks, log] = await Promise.all([
+    rootJSON('categories.json', {categories:[], exclusions:[]}),
+    rootJSON('top_picks.json', {picks:[], byCategory:{}, date:null}),
+    rootJSON('suggestions_log.json', {suggestions:[]}),
+  ]);
+  SHARED.cats = cats; SHARED.picks = picks; SHARED.log = log;
+}
+const CATS = () => (SHARED.cats?.categories || []);
+const CAT_BY_ID = id => CATS().find(c=>c.id===id) || null;
+const SPORT_ORDER = ['NFL','NBA','NHL'];
+const SPORT_ICON = {NFL:'🏈', NBA:'🏀', NHL:'🏒'};
+const DIR_LABEL = c => c.direction==='BOTH' ? 'OVER + UNDER' : c.direction==='UNDER' ? 'UNDER' : 'OVER';
+function isExcluded(sport, marketKey, direction){
+  for(const ex of (SHARED.cats?.exclusions || [])){
+    if(String(ex.sport||'').toUpperCase() !== String(sport||'').toUpperCase()) continue;
+    const mk = (ex.marketKeys||[]).map(x=>String(x).toLowerCase());
+    const dirs = (ex.directions||['OVER','UNDER']).map(x=>String(x).toUpperCase());
+    if(mk.includes(String(marketKey||'').toLowerCase()) && dirs.includes(String(direction||'').toUpperCase())) return ex;
+  }
+  return null;
+}
+function etToday(){ try{ return new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'}); }catch{ return new Date().toISOString().slice(0,10); } }
+function hitRateAt(vals, line, side){
+  let h=0, n=0;
+  for(const v of vals){ if(v===line) continue; n++; if(side>0 ? v>line : v<line) h++; }
+  return n ? {h, n, r:h/n} : null;
+}
+
+/* tracker stores: local additions + overrides on top of docs/data/suggestions_log.json */
+let TR_LOCAL = LSX.get('tr_local', []);
+let TR_OV = LSX.get('tr_ov', {});
+const TRF = {scope: LSX.get('tr_scope','all'), date:'all', sport:'all', cat:'all', status:'all'};
+function trackerServer(){ return SHARED.log?.suggestions || []; }
+function pickToSuggestion(p, line, edgePct, score, lineSource){
+  return {id:p.id, date:p.date, sport:p.sport, categoryId:p.categoryId, rank:p.rank, player:p.player, team:p.team, opponent:p.opponent,
+    market:p.market, marketKey:p.marketKey, marketLabel:p.marketLabel||p.market, direction:p.direction,
+    line: line!=null ? line : p.line, lineSource: lineSource || p.lineSource, projection:p.projection,
+    edgePct: edgePct!=null ? edgePct : p.edgePct, score: score!=null ? score : p.score,
+    status:'PENDING', actualValue:null, gradedAt:null, userPlayed:true,
+    eventId:p.eventId, playerId:p.playerId, img:p.img, home:p.home, gameTime:p.gameTime, trend:p.trend, note:p.note, injury:p.injury||null};
+}
+function trSetPlayed(id, played, pick, eff){
+  TR_OV[id] = {...(TR_OV[id]||{}), userPlayed: !!played};
+  const onServer = trackerServer().some(r=>r.id===id);
+  if(played && !onServer && !TR_LOCAL.some(r=>r.id===id)){
+    const src = pick || (SHARED.picks?.picks||[]).find(p=>p.id===id);
+    if(src) TR_LOCAL.push(eff ? pickToSuggestion(src, eff.line, eff.edgePct, eff.score, eff.edited ? 'manual' : src.lineSource) : pickToSuggestion(src));
+  }
+  LSX.set('tr_ov', TR_OV); LSX.set('tr_local', TR_LOCAL);
+}
+function trackerRows(){
+  const map = new Map();
+  for(const r of trackerServer()) map.set(r.id, {...r});
+  for(const r of TR_LOCAL){ if(r && r.id) map.set(r.id, {...(map.get(r.id)||{}), ...r}); }
+  const out = [];
+  for(const r of map.values()){
+    const ov = TR_OV[r.id]; if(ov) Object.assign(r, ov);
+    r.userPlayed = !!r.userPlayed;
+    out.push(r);
+  }
+  return out;
+}
+function trackerPlayed(id){
+  if(TR_OV[id] && TR_OV[id].userPlayed != null) return !!TR_OV[id].userPlayed;
+  const loc = TR_LOCAL.find(r=>r.id===id); if(loc) return !!loc.userPlayed;
+  const srv = trackerServer().find(r=>r.id===id); return !!(srv && srv.userPlayed);
+}
+
+/* ----- Top 10 by category ----- */
+const TP = {cat: LSX.get('tp_cat','all'), ov: LSX.get('tp_ov', {})};
+const TP_W = {projectionGapPct:.40, recentHitRate:.30, matchupScore:.20, lineValueVsMarket:.10};
+function tpCalc(p, line){
+  const side = p.direction==='UNDER' ? -1 : 1;
+  const vals = p.values || [];
+  const l5 = hitRateAt(vals.slice(-5), line, side), l10 = hitRateAt(vals.slice(-10), line, side);
+  const scale = Math.max(Math.abs(line)*0.30, 1.5);
+  const comps = {
+    projectionGapPct: clamp01(.5 + side*((+p.projection||0) - line)/(2*scale)),
+    recentHitRate: l10 ? l10.r : null,
+    matchupScore: p.components?.matchupScore ?? null,
+    lineValueVsMarket: (p.lineSource==='live' && Math.abs(line - (+p.line)) < 1e-9) ? .5 : null,
+  };
+  let tw=0, t=0; for(const k in TP_W){ if(comps[k]!=null && !isNaN(comps[k])){ tw+=TP_W[k]; t+=TP_W[k]*comps[k]; } }
+  const score = tw ? Math.round(1000*t/tw)/10 : 0;
+  const edgePct = line>0 ? Math.round(side*((+p.projection||0)-line)/line*1000)/10 : 0;
+  return {line, side, edgePct, score, l5, l10, comps, tw};
+}
+function tpRow(p){
+  const ov = TP.ov[p.id] || {};
+  const line = ov.line != null ? +ov.line : +p.line;
+  const c = tpCalc(p, line);
+  const r = {...p, line, serverLine:+p.line, edited: Math.abs(line - (+p.line)) > 1e-9, ...c};
+  if(r.edited){
+    r.note = String(p.note||'').replace(/vs (est|live) line [0-9.]+ \(([+-]?[0-9.]+)%\)/, `vs ${p.lineSource==='live'?'live':'est'} line ${line} (${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%)`);
+    r.trend = String(p.trend||'').replace(/L5 \d+% · L10 \d+%/, `L5 ${r.l5?pct(r.l5.r):'–'} · L10 ${r.l10?pct(r.l10.r):'–'}`);
+  }
+  r.played = trackerPlayed(p.id);
+  return r;
+}
+function tpValidPicks(){
+  return (SHARED.picks?.picks || []).filter(p => !isExcluded(p.sport, p.marketKey, p.direction));
+}
+function tpPills(picks){
+  const cats = CATS();
+  const groups = SPORT_ORDER.map(sp=>{
+    const cs = cats.filter(c=>c.sport===sp); if(!cs.length) return '';
+    return `<div class="catgroup"><span class="catlabel">${SPORT_ICON[sp]||''} ${sp}</span>${cs.map(c=>{
+      const n = picks.filter(p=>p.categoryId===c.id).length;
+      const dir = c.direction==='BOTH' ? 'O/U' : c.direction==='UNDER' ? 'U' : 'O';
+      return `<button class="catpill ${TP.cat===c.id?'on':''}" data-tp-cat="${esc(c.id)}" style="--cat:${esc(c.badgeColor||'#22c55e')}"><i class="dot"></i>${esc(c.short||c.label)} <span class="mut">${dir}</span>${n?`<span class="catn">${n}</span>`:''}</button>`;
+    }).join('')}</div>`;
+  }).join('');
+  return `<div class="catpills"><button class="catpill ${TP.cat==='all'?'on':''}" data-tp-cat="all">All Categories</button>${groups}</div>`;
+}
+function tpScoreHelp(){
+  return `<details class="card small" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:700">How the Top 10 score works</summary>
+   <p class="mut" style="margin-bottom:6px"><b>Score (0–100)</b> = 40% projection gap + 30% recent hit rate + 20% matchup + 10% line value vs market. If a metric is missing, the other weights grow to fill 100%.</p>
+   <ul class="why" style="margin-top:4px">
+    <li><b>Projection gap</b>: projection vs line on the pick side, scaled to 0–1 (0.5 = neutral, max ±1 at 2× the line scale). Projection = recency-weighted average of the last 10 games (latest game weight 1.0, each older game ×0.85) × (1 + 0.15 × (matchup − 0.5)).</li>
+    <li><b>Recent hit rate</b>: how often the pick side cleared this line over the player's last 10 games (pushes excluded).</li>
+    <li><b>Matchup</b>: opponent's per-game allowance of this stat vs the league average (above 0.5 = softer than average for Overs; reversed for Unders).</li>
+    <li><b>Line value vs market</b>: 0.5 when picking at the live book line; missing (re-weighted) for Est. Lines.</li>
+    <li><b>Est. Line</b> = the player's L10 median rounded to the nearest 0.5 when no live book line is loaded. Edit the line on any card to re-score; reset with the ↺ button.</li>
+   </ul>
+   <p class="small mut" style="margin-bottom:0">Leak exclusions, always filtered out: ${(SHARED.cats?.exclusions||[]).map(e=>esc(e.label||e.id)).join(' · ')||'NBA combo overs, NBA assists'}.</p></details>`;
+}
+function tpCard(r, rank){
+  const cat = CAT_BY_ID(r.categoryId) || {};
+  const col = cat.badgeColor || '#22c55e';
+  const sideCls = r.direction==='UNDER' ? 'u' : 'o';
+  const inj = r.injury?.status ? `<span class="pill a">⚠️ ${esc(r.injury.status)}</span>` : '';
+  return `<div class="card pick tp-card" style="--cat:${esc(col)}">
+    <div class="row tp-head">
+      <div class="tp-rank">#${rank}</div>
+      ${r.img ? `<img class="hs" loading="lazy" src="${esc(r.img)}" alt="" onerror="this.style.visibility='hidden'">` : `<div class="hs"></div>`}
+      <div class="sp"><b class="pname">${esc(r.player)}</b>
+        <div class="small mut">${esc(r.team)} ${r.home?'vs':'@'} ${esc(r.opponent)} · ${fmtTime(r.gameTime)}</div></div>
+      <div class="tp-score"><b>${r.score.toFixed(1)}</b><span>score</span></div>
+    </div>
+    <div class="row tp-meta">
+      <span class="side ${sideCls}">${esc(r.direction)}</span>
+      <input class="tpline" type="number" step="0.5" min="0" value="${r.line}" data-tp-line="${esc(r.id)}" aria-label="Line for ${esc(r.player)}">
+      <span class="mut">${esc(r.market)}</span>
+      <span class="pill ${r.lineSource==='live' ? 'g' : 'a'}" title="${r.lineSource==='live'?'Live sportsbook line':'Estimated: L10 median rounded to the nearest .5'}">${r.lineSource==='live' ? 'Live Line' : 'Est. Line'}</span>
+      ${r.edited ? `<button class="btn sm" data-tp-reset="${esc(r.id)}" title="Reset to ${r.serverLine}">↺ ${r.serverLine}</button>` : ''}
+    </div>
+    <div class="row small" style="flex-wrap:wrap;gap:6px;margin-top:9px">
+      <span class="pill b">Proj ${r1(r.projection)}</span>
+      <span class="pill ${r.edgePct>=0?'g':'r'}">Edge ${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</span>
+      <span class="pill ${cls(r.l10?.r)}">L5 ${r.l5?pct(r.l5.r):'–'} · L10 ${r.l10?pct(r.l10.r):'–'}</span>
+      <span class="pill">L10 avg ${r.avgL10!=null?r1(r.avgL10):'–'} · med ${r.medianL10!=null?r1(r.medianL10):'–'}</span>
+      ${inj}
+    </div>
+    <div class="small" style="margin-top:8px"><b>${esc(cat.label||r.marketLabel||r.market)}</b> <span class="mut">· ${esc(r.trend||'')}</span></div>
+    <div class="small mut" style="margin-top:4px">${esc(r.note||'')}</div>
+    <div class="row" style="margin-top:10px">
+      <span class="small mut">${r.played ? '✓ In your tracker as Played' : 'Track this pick or mark it Played'}</span>
+      <span class="sp"></span>
+      <div class="seg tptoggle" role="group" aria-label="Track or Played">
+        <button data-tp-play="${esc(r.id)}" data-v="0" class="${!r.played?'on':''}">Track</button>
+        <button data-tp-play="${esc(r.id)}" data-v="1" class="${r.played?'on':''}">Played</button>
+      </div>
+    </div>
+  </div>`;
+}
+function viewTopPicks(){
+  const picks = tpValidPicks();
+  const cats = CATS();
+  if(!picks.length && !cats.length) return `<h1>Top 10 by Category</h1><div class="empty card">No Top Picks data yet. Run <code>python scripts/fetch_slates.py</code> (or the daily GitHub Action) to build today's board.</div>`;
+  if(TP.cat !== 'all' && !CAT_BY_ID(TP.cat)) TP.cat = 'all';
+  const updated = SHARED.picks?.updated ? `Updated ${ago(SHARED.picks.updated)}` : '';
+  const head = `<h1>Top 10 by Category</h1>
+   <p class="sub">${SHARED.picks?.date ? `Slate ${esc(SHARED.picks.date)} · ` : ''}${picks.length} ranked picks from today's games${updated ? ' · '+esc(updated) : ''}. 8 personal categories across NFL, NBA and NHL; Top 10 per category.</p>
+   ${tpScoreHelp()}
+   ${tpPills(picks)}`;
+  if(TP.cat==='all'){
+    const blocks = cats.map(c=>{
+      const rows = picks.filter(p=>p.categoryId===c.id).map(tpRow).sort((a,b)=>b.score-a.score || b.edgePct-a.edgePct);
+      const top3 = rows.slice(0,3);
+      return `<div class="card tp-ovcard" style="--cat:${esc(c.badgeColor||'#22c55e')}">
+        <div class="row" style="flex-wrap:wrap;gap:6px"><i class="catdot" style="background:${esc(c.badgeColor||'#22c55e')}"></i><b>${SPORT_ICON[c.sport]||''} ${esc(c.label)}</b>
+          <span class="pill">${esc(c.sport)} · ${esc(c.positionLabel||(c.positions||[]).join('/'))}</span>
+          <span class="pill ${c.direction==='UNDER'?'r':c.direction==='OVER'?'g':'b'}">${esc(DIR_LABEL(c))}</span>
+          <span class="sp"></span><button class="btn" data-tp-cat="${esc(c.id)}">${rows.length ? `Open top ${rows.length} →` : 'Open'}</button></div>
+        ${top3.length ? top3.map((r,i)=>`<div class="tp-ovrow"><b class="mut" style="width:22px">#${i+1}</b>
+            <span class="sp"><b>${esc(r.player)}</b> <span class="mut small">${esc(r.team)} ${r.home?'vs':'@'} ${esc(r.opponent)} · ${fmtTime(r.gameTime)}</span></span>
+            <span class="side ${r.direction==='UNDER'?'u':'o'}">${esc(r.direction)}</span><b>${r.line}</b>
+            <span class="pill ${r.edgePct>=0?'g':'r'}">${r.edgePct>=0?'+':''}${r.edgePct.toFixed(1)}%</span><b style="color:var(--green)">${r.score.toFixed(1)}</b></div>`).join('')
+          : '<div class="small mut" style="padding:8px 0 2px">No picks for this category on today\'s slate.</div>'}
+      </div>`;
+    }).join('');
+    return `${head}<div class="grid g2">${blocks}</div>
+      <p class="small mut" style="margin-top:14px">Every category shows its Top 10 on its own pill above. Est. Lines are L10 medians — open a category to edit a line, re-score it, and Track or mark it Played.</p>`;
+  }
+  const cat = CAT_BY_ID(TP.cat);
+  const rows = picks.filter(p=>p.categoryId===TP.cat).map(tpRow).sort((a,b)=>b.score-a.score || b.edgePct-a.edgePct);
+  return `${head}
+    <div class="row" style="flex-wrap:wrap;gap:8px;margin:0 0 10px"><h2 style="margin:0">${SPORT_ICON[cat.sport]||''} ${esc(cat.label)} <span class="mut" style="font-weight:600;text-transform:none">· ${esc(cat.positionLabel||(cat.positions||[]).join('/'))} · ${esc(DIR_LABEL(cat))}</span></h2><span class="sp"></span><span class="small mut">${rows.length} pick${rows.length===1?'':'s'}${cat.strongestEdge?' · strongest edge side (Over or Under) flagged per player':''}</span></div>
+    ${rows.length ? `<div class="grid g2">${rows.map((r,i)=>tpCard(r, i+1)).join('')}</div>` : `<div class="empty card">No picks for this category on today's slate. Check back after the next data refresh.</div>`}`;
+}
+function bindTopPicks(){
+  const app=$('#app');
+  $$('[data-tp-cat]', app).forEach(b=>b.onclick=()=>{ TP.cat=b.dataset.tpCat; LSX.set('tp_cat', TP.cat); route(); });
+  $$('[data-tp-line]', app).forEach(inp=>inp.onchange=()=>{
+    const id=inp.dataset.tpLine, p=(SHARED.picks?.picks||[]).find(x=>x.id===id); if(!p) return;
+    let v=Math.round((+inp.value||0)*2)/2; v=Math.max(0,v);
+    if(Math.abs(v - (+p.line)) < 1e-9){ if(TP.ov[id]){ delete TP.ov[id].line; if(!Object.keys(TP.ov[id]).length) delete TP.ov[id]; } }
+    else TP.ov[id] = {...(TP.ov[id]||{}), line:v};
+    LSX.set('tp_ov', TP.ov); const y=scrollY; route(); scrollTo(0,y);
+  });
+  $$('[data-tp-reset]', app).forEach(b=>b.onclick=()=>{
+    const id=b.dataset.tpReset;
+    if(TP.ov[id]){ delete TP.ov[id].line; if(!Object.keys(TP.ov[id]).length) delete TP.ov[id]; }
+    LSX.set('tp_ov', TP.ov); const y=scrollY; route(); scrollTo(0,y);
+  });
+  $$('[data-tp-play]', app).forEach(b=>b.onclick=()=>{
+    const id=b.dataset.tpPlay, played=b.dataset.v==='1';
+    const p=(SHARED.picks?.picks||[]).find(x=>x.id===id); if(!p) return;
+    const eff=tpRow(p);
+    trSetPlayed(id, played, p, eff);
+    toast(played ? 'Marked Played — added to your tracker' : 'Back to Track only');
+    const y=scrollY; route(); scrollTo(0,y);
+  });
+}
+
+/* ----- Suggestion tracker ----- */
+const STATUS_LIST = ['PENDING','HIT','MISS','PUSH','VOID'];
+const statusCls = st => ({HIT:'hit', MISS:'miss', PUSH:'push', PENDING:'pending', VOID:'void'}[st] || '');
+function trSettled(r){ return r.status==='HIT' || r.status==='MISS' || r.status==='PUSH'; }
+function trTally(rows){
+  const w=rows.filter(r=>r.status==='HIT').length, l=rows.filter(r=>r.status==='MISS').length, p=rows.filter(r=>r.status==='PUSH').length;
+  const n=w+l; return {w,l,p,n,nn:w+l+p,hit:n?w/n:null};
+}
+function trStats(rows){
+  const settled = rows.filter(trSettled);
+  const t = trTally(settled);
+  const today = etToday(); const cut = new Date(today+'T12:00:00Z'); cut.setUTCDate(cut.getUTCDate()-6); const cutStr = cut.toISOString().slice(0,10);
+  const t7 = trTally(settled.filter(r=>{ const d=String(r.date||'').slice(0,10); return d>=cutStr && d<=today; }));
+  const ord = [...settled].sort((a,b)=>String(b.gradedAt||b.date||'').localeCompare(String(a.gradedAt||a.date||'')));
+  let streak=0, st=null; for(const r of ord){ if(r.status==='PUSH') continue; if(!st){ st=r.status; streak=1; } else if(r.status===st) streak++; else break; }
+  return {...t, t7, streak, streakType:st, pending: rows.filter(r=>r.status==='PENDING').length, voids: rows.filter(r=>r.status==='VOID').length};
+}
+function trCategoryRows(rows){
+  let cats = CATS();
+  if(!cats.length){ const seen=[...new Set(rows.map(r=>r.categoryId))]; cats = seen.map(id=>{const x=rows.find(r=>r.categoryId===id); return {id, label:id, sport:x?.sport||'', badgeColor:'#22c55e'};}); }
+  return cats.map(c=>{
+    const all = rows.filter(r=>r.categoryId===c.id);
+    const t = trTally(all.filter(trSettled));
+    const edges = all.filter(r=>trSettled(r) && r.edgePct!=null && !isNaN(+r.edgePct)).map(r=>+r.edgePct);
+    const avgEdge = edges.length ? edges.reduce((a,b)=>a+b,0)/edges.length : null;
+    const marker = t.n>=3 && t.hit!=null ? (t.hit>=.55 ? ['🔥 Hot','hot'] : t.hit<=.45 ? ['🧊 Cold','cold'] : ['—','mut']) : ['—','mut'];
+    return {...c, ...t, avgEdge, marker, pending: all.filter(r=>r.status==='PENDING').length};
+  });
+}
+function trCalibration(rows){
+  const grp = (lo, hi) => {
+    const rs = rows.filter(r=>trSettled(r) && r.rank>=lo && r.rank<=hi);
+    const t = trTally(rs);
+    const sc = rs.filter(r=>r.score!=null && !isNaN(+r.score)).map(r=>+r.score);
+    return {...t, avgScore: sc.length ? sc.reduce((a,b)=>a+b,0)/sc.length : null};
+  };
+  return [{label:'Top 3 (#1–#3)', ...grp(1,3)}, {label:'#4–#10', ...grp(4,10)}];
+}
+function viewTracker(){
+  const all = trackerRows();
+  const rows = TRF.scope==='played' ? all.filter(r=>r.userPlayed) : all;
+  const s = trStats(rows), cats = trCategoryRows(rows), calib = trCalibration(rows);
+  const dates = [...new Set(rows.map(r=>String(r.date||'').slice(0,10)).filter(Boolean))].sort().reverse();
+  const catOpts = [{id:'all', label:'All categories'}, ...CATS().map(c=>({id:c.id, label:`${c.sport} · ${c.short||c.label}`}))];
+  const today = etToday(); const cut = new Date(today+'T12:00:00Z'); cut.setUTCDate(cut.getUTCDate()-6); const cut7 = cut.toISOString().slice(0,10);
+  const filtered = rows.filter(r=>{
+    const d=String(r.date||'').slice(0,10);
+    if(TRF.date==='7d' && (d < cut7 || d > today)) return false;
+    else if(TRF.date!=='all' && TRF.date!=='7d' && d!==TRF.date) return false;
+    if(TRF.sport!=='all' && String(r.sport||'').toUpperCase()!==TRF.sport) return false;
+    if(TRF.cat!=='all' && r.categoryId!==TRF.cat) return false;
+    if(TRF.status!=='all' && r.status!==TRF.status) return false;
+    return true;
+  }).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')) || String(a.sport||'').localeCompare(String(b.sport||'')) || (a.rank||99)-(b.rank||99));
+  const sel = (id, opts, v) => `<select id="${id}">${opts.map(([k,l])=>`<option value="${esc(k)}" ${String(v)===String(k)?'selected':''}>${esc(l)}</option>`).join('')}</select>`;
+  const pickSide = r => r.direction==='UNDER' ? 'u' : 'o';
+  const catLabel = r => { const c = CAT_BY_ID(r.categoryId); return c ? `${c.sport} ${c.short||c.label}` : (r.categoryId||''); };
+  const kpi = (l, v, sub) => `<div><span>${l}</span><b>${v}</b>${sub?`<span>${sub}</span>`:''}</div>`;
+  const streakTxt = s.streak ? `${s.streakType==='HIT'?'W':'L'}${s.streak}` : '–';
+  const tableRows = filtered.map(r=>{
+    const isPending = r.status==='PENDING';
+    const d = String(r.date||'').slice(0,10);
+    const graded = r.gradedAt ? fmtDT(r.gradedAt) : '–';
+    return `<tr>
+      <td>${esc(d)}</td><td>${esc(r.sport||'')}</td><td>${esc(catLabel(r))}</td><td>#${r.rank??'–'}</td>
+      <td style="text-align:left;white-space:normal;min-width:140px"><b>${esc(r.player||'')}</b>${r.injury?.status?` <span class="pill a">⚠️ ${esc(r.injury.status)}</span>`:''}<div class="small mut">${esc(r.team||'')} ${r.home?'vs':'@'} ${esc(r.opponent||'')}${r.gameTime?` · ${fmtTime(r.gameTime)}`:''}</div></td>
+      <td><span class="side ${pickSide(r)}">${esc(r.direction||'')}</span> <b>${r.line??'–'}</b> <span class="mut small">${esc(r.market||r.marketLabel||'')}</span>${r.lineSource?` <span class="pill ${r.lineSource==='live'?'g':'a'}">${r.lineSource==='live'?'Live':'Est.'}</span>`:''}</td>
+      <td>${r.projection!=null?r1(r.projection):'–'}</td>
+      <td>${r.edgePct!=null?`<span style="color:${+r.edgePct>=0?'var(--green)':'var(--red)'}">${+r.edgePct>=0?'+':''}${(+r.edgePct).toFixed(1)}%</span>`:'–'}</td>
+      <td>${r.score!=null?(+r.score).toFixed(1):'–'}</td>
+      <td><span class="pill ${statusCls(r.status)}">${esc(r.status||'PENDING')}</span></td>
+      <td>${r.actualValue!=null?r1(r.actualValue):'–'}</td>
+      <td class="small mut">${graded}</td>
+      <td><div class="seg tptoggle"><button data-tr-play="${esc(r.id)}" data-v="0" class="${!r.userPlayed?'on':''}">Track</button><button data-tr-play="${esc(r.id)}" data-v="1" class="${r.userPlayed?'on':''}">Played</button></div></td>
+      <td>${isPending ? `<div class="tr-actions"><button class="btn" data-tr-grade="${esc(r.id)}|HIT" title="Grade Hit">Hit</button><button class="btn" data-tr-grade="${esc(r.id)}|MISS" title="Grade Miss">Miss</button><button class="btn" data-tr-grade="${esc(r.id)}|PUSH" title="Grade Push">Push</button><button class="btn" data-tr-grade="${esc(r.id)}|VOID" title="Grade Void">Void</button></div>` : '<span class="mut small">–</span>'}</td>
+    </tr>`;
+  }).join('');
+  const catRows = cats.map(c=>`<tr><td><i class="catdot" style="background:${esc(c.badgeColor||'#22c55e')};margin-right:6px"></i><b>${SPORT_ICON[c.sport]||''} ${esc(c.label)}</b> <span class="mut small">${esc(c.sport||'')}</span></td>
+      <td>${c.w}-${c.l}${c.p?`-${c.p}`:''}${c.pending?` <span class="small mut">+${c.pending} pending</span>`:''}</td><td>${c.hit!=null?pct(c.hit):'–'}</td><td>${c.avgEdge!=null?`${c.avgEdge>=0?'+':''}${c.avgEdge.toFixed(1)}%`:'–'}</td><td class="${c.marker[1]}">${c.marker[0]}</td></tr>`).join('');
+  const calibRows = calib.map(g=>`<tr><td><b>${esc(g.label)}</b></td><td>${g.w}-${g.l}${g.p?`-${g.p}`:''}</td><td>${g.hit!=null?pct(g.hit):'–'}</td><td>${g.avgScore!=null?g.avgScore.toFixed(1):'–'}</td><td><div class="calibbar" title="${g.hit!=null?Math.round(g.hit*100):0}%"><i style="width:${g.hit!=null?Math.round(g.hit*100):0}%"></i></div></td></tr>`).join('');
+  return `<h1>Suggestion Tracker</h1>
+  <p class="sub">${all.length} tracked suggestion${all.length===1?'':'s'} from <code>docs/data/suggestions_log.json</code> plus your local additions and overrides. Pending rows grade automatically from final box scores at 6:00 AM ET; you can also grade any pending row by hand below. ${SHARED.log?.updated?`Log updated ${fmtDT(SHARED.log.updated)}.`:''}</p>
+  <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <div class="seg" id="trscope"><button data-tr-scope="all" class="${TRF.scope==='all'?'on':''}">All Model Suggestions</button><button data-tr-scope="played" class="${TRF.scope==='played'?'on':''}">My Played Picks (${all.filter(r=>r.userPlayed).length})</button></div>
+    <span class="sp"></span>
+    <button class="btn" id="trexport">⬇ Export JSON</button>
+    <button class="btn" id="trimport">⬆ Import JSON</button>
+    <input type="file" id="trfile" class="tr-import" accept="application/json,.json">
+  </div>
+  <div class="kv tr-kpis">${kpi('Record (W-L-P)', `${s.w}-${s.l}${s.p?'-'+s.p:''}`, `${s.nn} settled · ${s.voids} void`)}${kpi('Hit rate', s.hit!=null?pct(s.hit):'–', `${s.w}/${s.n} non-push`)}${kpi('Last 7 days', s.t7.hit!=null?pct(s.t7.hit):'–', `${s.t7.w}-${s.t7.l}${s.t7.p?'-'+s.t7.p:''} settled`)}${kpi('Current streak', streakTxt, s.streak ? (s.streakType==='HIT'?'hits in a row':'misses in a row') : 'no settled picks yet')}${kpi('Pending', s.pending, 'awaiting grade')}</div>
+  <h2>Category leaderboard</h2>
+  <div class="tbl"><table><tr><th>Category</th><th>Record</th><th>Hit %</th><th>Avg edge</th><th>Form</th></tr>${catRows||'<tr><td colspan="5" class="mut">No categories yet.</td></tr>'}</table></div>
+  <p class="small mut">Form marker: 🔥 Hot when hit rate is 55%+ with at least 3 settled picks, 🧊 Cold when 45% or lower. ${TRF.scope==='played'?'Showing only picks you marked Played.':'Showing every model suggestion.'}</p>
+  <h2>Rank calibration</h2>
+  <div class="tbl"><table><tr><th>Rank group</th><th>Record</th><th>Hit %</th><th>Avg score</th><th></th></tr>${calibRows}</table></div>
+  <p class="small mut">Does the Top 3 beat #4–#10? Calibration needs settled picks; pending rows are left out.</p>
+  <h2>Suggestion log</h2>
+  <button class="btn ftoggle" onclick="document.querySelector('#trfilters').classList.toggle('open')">⚙ Filters</button>
+  <div class="filters" id="trfilters">
+    ${sel('trfdate', [['all','All dates'],['7d','Last 7 days'],...dates.map(d=>[d,d])], TRF.date)}
+    ${sel('trfsport', [['all','All sports'],['NFL','NFL'],['NBA','NBA'],['NHL','NHL']], TRF.sport)}
+    ${sel('trfcat', catOpts.map(c=>[c.id,c.label]), TRF.cat)}
+    ${sel('trfstatus', [['all','All statuses'],...STATUS_LIST.map(x=>[x,x])], TRF.status)}
+    <button class="btn" id="trfreset">Reset filters</button>
+  </div>
+  ${filtered.length ? `<div class="tbl"><table><tr><th>Date</th><th>Sport</th><th>Category</th><th>Rank</th><th>Player</th><th>Pick</th><th>Proj</th><th>Edge</th><th>Score</th><th>Status</th><th>Actual</th><th>Graded</th><th>Track/Played</th><th>Grade</th></tr>${tableRows}</table></div>` : `<div class="empty card">No suggestions match these filters.${TRF.scope==='played'?' Mark a pick as Played from Top 10 or the log to see it here.':''}</div>`}
+  <p class="small mut" style="margin-top:12px">Local additions and overrides live in this browser's localStorage. Export JSON backs them up (and includes the merged log); Import JSON restores an export or merges a suggestions array. Manual grades override the automatic box-score grade for that pick. Never log into or submit anything to a betting account from this tool.</p>`;
+}
+function bindTracker(){
+  const app=$('#app');
+  $$('[data-tr-scope]', app).forEach(b=>b.onclick=()=>{ TRF.scope=b.dataset.trScope; LSX.set('tr_scope', TRF.scope); route(); });
+  const map = {trfdate:'date', trfsport:'sport', trfcat:'cat', trfstatus:'status'};
+  for(const [id,k] of Object.entries(map)){ const el=$('#'+id, app); if(el) el.onchange=()=>{ TRF[k]=el.value; const y=scrollY; route(); scrollTo(0,y); }; }
+  const rst=$('#trfreset', app); if(rst) rst.onclick=()=>{ Object.assign(TRF, {date:'all', sport:'all', cat:'all', status:'all'}); const y=scrollY; route(); scrollTo(0,y); };
+  $$('[data-tr-play]', app).forEach(b=>b.onclick=()=>{
+    const id=b.dataset.trPlay, played=b.dataset.v==='1';
+    trSetPlayed(id, played); toast(played ? 'Marked Played' : 'Moved to Track only');
+    const y=scrollY; route(); scrollTo(0,y);
+  });
+  $$('[data-tr-grade]', app).forEach(b=>b.onclick=()=>{
+    const [id, status] = b.dataset.trGrade.split('|');
+    TR_OV[id] = {...(TR_OV[id]||{}), status, gradedAt: new Date().toISOString()};
+    const loc = TR_LOCAL.find(r=>r.id===id); if(loc){ loc.status = status; loc.gradedAt = TR_OV[id].gradedAt; LSX.set('tr_local', TR_LOCAL); }
+    LSX.set('tr_ov', TR_OV); toast(`Marked ${status}`);
+    const y=scrollY; route(); scrollTo(0,y);
+  });
+  const ex=$('#trexport', app); if(ex) ex.onclick=trExport;
+  const im=$('#trimport', app), fi=$('#trfile', app);
+  if(im && fi){ im.onclick=()=>fi.click(); fi.onchange=()=>{ const f=fi.files && fi.files[0]; if(f) trImportFile(f); fi.value=''; }; }
+}
+function trExport(){
+  const rows = trackerRows();
+  const payload = {app:'PropScout', kind:'suggestions_export', version:1, exportedAt:new Date().toISOString(), overrides:TR_OV, additions:TR_LOCAL, suggestions:rows};
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = `propscout_tracker_${etToday()}.json`; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1500); toast('Tracker JSON exported');
+}
+function trImportFile(file){
+  const rd = new FileReader();
+  rd.onload = () => {
+    try{
+      const d = JSON.parse(rd.result);
+      let n = 0;
+      const serverIds = new Set(trackerServer().map(r=>r.id));
+      const arr = Array.isArray(d) ? d : (Array.isArray(d?.suggestions) ? d.suggestions : []);
+      if(d && !Array.isArray(d) && d.overrides && typeof d.overrides==='object' && !Array.isArray(d.overrides)){
+        for(const [id, ov] of Object.entries(d.overrides)){ if(!ov || typeof ov!=='object') continue; TR_OV[id] = {...(TR_OV[id]||{}), ...ov}; n++; }
+      }
+      if(d && !Array.isArray(d) && Array.isArray(d.additions)){
+        for(const r of d.additions){ if(!r || !r.id) continue; const i = TR_LOCAL.findIndex(x=>x.id===r.id); if(i>=0) TR_LOCAL[i] = {...TR_LOCAL[i], ...r}; else TR_LOCAL.push(r); n++; }
+      }
+      for(const r of arr){
+        if(!r || !r.id) continue;
+        if(!serverIds.has(r.id)){ const i = TR_LOCAL.findIndex(x=>x.id===r.id); if(i>=0) TR_LOCAL[i] = {...TR_LOCAL[i], ...r}; else TR_LOCAL.push({...r}); }
+        if(d && !Array.isArray(d) && Array.isArray(d.suggestions)){
+          const ov = {};
+          if(r.status) ov.status = r.status; if(r.userPlayed!=null) ov.userPlayed = !!r.userPlayed;
+          if(r.actualValue!=null) ov.actualValue = r.actualValue; if(r.gradedAt) ov.gradedAt = r.gradedAt;
+          if(r.line!=null) ov.line = r.line;
+          if(Object.keys(ov).length) TR_OV[r.id] = {...(TR_OV[r.id]||{}), ...ov};
+        }
+        n++;
+      }
+      LSX.set('tr_ov', TR_OV); LSX.set('tr_local', TR_LOCAL);
+      toast(`Imported ${n} item${n===1?'':'s'}`); route();
+    }catch(e){ console.error(e); toast('Import failed: not valid tracker JSON'); }
+  };
+  rd.readAsText(file);
+}
+
 /* ---------- router ---------- */
 function route(){
   if(!S.ready) return;
@@ -1171,6 +1579,8 @@ function route(){
     else if(r==='data'){ app.innerHTML=viewData(); }
     else if(r==='categories'){ app.innerHTML=viewCategories(); }
     else if(r==='track'){ app.innerHTML=viewTrack(); }
+    else if(r==='top-picks'){ loadShared().then(()=>{ const cur=((location.hash.slice(1)||'/').split('?')[0].split('/').filter(Boolean)[0]||'home'); if(cur!=='top-picks') return; app.innerHTML=viewTopPicks(); bindTopPicks(); }).catch(e=>{ console.error(e); app.innerHTML=`<div class="banner err">Couldn't load Top Picks: ${esc(e.message)}</div>`; }); }
+    else if(r==='tracker'){ loadShared().then(()=>{ const cur=((location.hash.slice(1)||'/').split('?')[0].split('/').filter(Boolean)[0]||'home'); if(cur!=='tracker') return; TR_LOCAL=LSX.get('tr_local',[]); TR_OV=LSX.get('tr_ov',{}); app.innerHTML=viewTracker(); bindTracker(); }).catch(e=>{ console.error(e); app.innerHTML=`<div class="banner err">Couldn't load Tracker: ${esc(e.message)}</div>`; }); }
     else if(r==='more'){ app.innerHTML=viewMore(); }
     else app.innerHTML=`<div class="empty card">Page not found. <a href="#/">Go home</a></div>`;
   }catch(e){ console.error(e); app.innerHTML=`<div class="banner err">Something went wrong rendering this page: ${esc(e.message)}</div>`; }

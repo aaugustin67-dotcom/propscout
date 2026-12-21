@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "updated": "2026-12-21T22:20:32.572763+00:00",
+  "categories": [
+    {
+      "id": "nfl_passing_yds",
+      "sport": "NFL",
+      "label": "Passing Yards",
+      "short": "Passing Yds",
+      "market": "Passing Yards",
+      "marketKey": "pass_yds",
+      "stat": "passing_yards",
+      "positions": [
+        "QB"
+      ],
+      "positionLabel": "QB",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#22c55e",
+      "icon": "\ud83c\udfc8"
+    },
+    {
+      "id": "nfl_rb_te_rec",
+      "sport": "NFL",
+      "label": "Receiving Yards",
+      "short": "RB/TE Rec Yds",
+      "market": "Receiving Yards",
+      "marketKey": "rec_yds",
+      "stat": "receiving_yards",
+      "positions": [
+        "RB",
+        "TE"
+      ],
+      "positionLabel": "RB/TE",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#16a34a",
+      "icon": "\ud83c\udfc8"
+    },
+    {
+      "id": "nfl_wr_rec",
+      "sport": "NFL",
+      "label": "Receiving Yards",
+      "short": "WR Rec Yds",
+      "market": "Receiving Yards",
+      "marketKey": "rec_yds",
+      "stat": "receiving_yards",
+      "positions": [
+        "WR"
+      ],
+      "positionLabel": "WR",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#38bdf8",
+      "icon": "\ud83c\udfc8"
+    },
+    {
+      "id": "nba_2pt_made",
+      "sport": "NBA",
+      "label": "2-Pointers Made",
+      "short": "2PT Made",
+      "market": "2-Pointers Made",
+      "marketKey": "two_pm",
+      "stat": "two_pm",
+      "positions": [
+        "G",
+        "F",
+        "C"
+      ],
+      "positionLabel": "All positions",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#f59e0b",
+      "icon": "\ud83c\udfc0"
+    },
+    {
+      "id": "nba_points",
+      "sport": "NBA",
+      "label": "Points",
+      "short": "Points",
+      "market": "Points",
+      "marketKey": "points",
+      "stat": "pts",
+      "positions": [
+        "G",
+        "F",
+        "C"
+      ],
+      "positionLabel": "All positions",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#fb923c",
+      "icon": "\ud83c\udfc0"
+    },
+    {
+      "id": "nba_combo_unders",
+      "sport": "NBA",
+      "label": "PRA/PR/PA",
+      "short": "Combo Unders",
+      "market": "PRA/PR/PA",
+      "marketKey": "combo",
+      "comboKeys": [
+        "pra",
+        "pr",
+        "pa"
+      ],
+      "stat": "pra",
+      "positions": [
+        "G",
+        "F",
+        "C"
+      ],
+      "positionLabel": "All positions",
+      "direction": "UNDER",
+      "strongestEdge": false,
+      "badgeColor": "#a78bfa",
+      "icon": "\ud83c\udfc0"
+    },
+    {
+      "id": "nhl_sog",
+      "sport": "NHL",
+      "label": "Shots on Goal",
+      "short": "Shots on Goal",
+      "market": "Shots on Goal",
+      "marketKey": "sog",
+      "stat": "sog",
+      "positions": [
+        "F",
+        "D"
+      ],
+      "positionLabel": "F/D",
+      "direction": "BOTH",
+      "strongestEdge": true,
+      "badgeColor": "#06b6d4",
+      "icon": "\ud83c\udfd2"
+    },
+    {
+      "id": "nhl_assists",
+      "sport": "NHL",
+      "label": "Assists",
+      "short": "Assists",
+      "market": "Assists",
+      "marketKey": "assists",
+      "stat": "assists",
+      "positions": [
+        "F",
+        "D"
+      ],
+      "positionLabel": "F/D",
+      "direction": "OVER",
+      "strongestEdge": false,
+      "badgeColor": "#eab308",
+      "icon": "\ud83c\udfd2"
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "nba_combo_overs",
+      "sport": "NBA",
+      "marketKeys": [
+        "combo",
+        "pra",
+        "pr",
+        "pa"
+      ],
+      "directions": [
+        "OVER"
+      ],
+      "label": "NBA Combo Overs (PRA/PR/PA)"
+    },
+    {
+      "id": "nba_assists",
+      "sport": "NBA",
+      "marketKeys": [
+        "assists"
+      ],
+      "directions": [
+        "OVER",
+        "UNDER"
+      ],
+      "label": "NBA Assists"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+name: Grade suggestions (6 AM ET) & deploy
+
+on:
+  schedule:
+    # 6:00 AM EST = 11:00 UTC (7:00 AM EDT when daylight saving is on)
+    - cron: "0 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  # Same group as refresh.yml, so the two data jobs and Pages deploys never race.
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Grade PENDING suggestions from final box scores
+        # NBA 2PT Made = FGM - 3PM (ESPN summary), NHL SOG/Assists (NHL boxscore),
+        # NFL passing/receiving yards (nflverse). Free sources only, no API key.
+        run: python scripts/grade_suggestions.py
+      - name: Commit graded suggestions
+        run: |
+          git config user.name "propscout-bot"
+          git config user.email "propscout-bot@users.noreply.github.com"
+          git add docs/data/suggestions_log.json
+          if git diff --cached --quiet; then echo "No suggestion changes"; else git commit -m "data: grade suggestions $(date -u +'%Y-%m-%d %H:%M UTC')" && (git push || (git pull --rebase -X ours && git push)); fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@v4
