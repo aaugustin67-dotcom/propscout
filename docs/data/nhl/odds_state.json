@@ -1,1 +1,1 @@
-{"events":{},"month":"2027-01","used":0,"cap":60,"reserve":247,"remaining":500,"allow":60,"has_key":true}
+{"events":{"5ee4c90ae3b0e36645afdfc5b4e6ce29":{"fetches":1,"last":"2027-01-01T19:28:29.214035+00:00"},"ea45dd769f60f2e0e0770554f0f1d3fe":{"fetches":1,"last":"2027-01-01T19:28:29.214035+00:00"},"641e60c8f48f57a221fc315cb5330534":{"fetches":1,"last":"2027-01-01T19:28:29.214035+00:00"},"b602c18b40d6e46d9e9b4f1dff9b4d03":{"fetches":1,"last":"2027-01-01T19:28:29.214035+00:00"}},"month":"2027-01","used":8,"cap":60,"reserve":233,"remaining":486,"allow":52,"has_key":true}
